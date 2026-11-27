@@ -1,7 +1,10 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { ToastContainer } from 'react-toastify';
+import 'react-toastify/dist/ReactToastify.css';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { isAdmin } from './utils/roles';
 import LoginPage from './pages/auth/LoginPage';
 import ForgotPasswordPage from './pages/auth/ForgotPasswordPage';
 import ResetPasswordPage from './pages/auth/ResetPasswordPage';
@@ -10,15 +13,13 @@ import TicketsPage from './pages/tickets/TicketsPage';
 import NewTicketPage from './pages/tickets/NewTicketPage';
 import ProfilePage from './pages/profile/ProfilePage';
 import MainLayout from './components/layout/MainLayout';
-import CandidatesPage from './pages/users/CandidatesPage';
 import AgentsPage from './pages/users/AgentsPage';
 import TicketView from './pages/tickets/TicketView';
 import DepartmentsPage from './pages/departments/DepartmentsPage';
+import TeamsPage from './pages/teams/TeamsPage';
 import CategoriesPage from './pages/categories/CategoriesPage';
-import UniversitiesPage from './pages/universities/UniversitiesPage';
-import ProgramsPage from './pages/programs/ProgramsPage';
-import BatchesPage from './pages/batches/BatchesPage';
-import TemplatesPage from './pages/templates/TemplatesPage';
+import SupportEmailsPage from './pages/settings/SupportEmailsPage';
+import AdminSettingsPage from './pages/settings/AdminSettingsPage';
 
 const PrivateRoute = ({ children, requireAdmin }) => {
   const { user, loading, isAuthenticated } = useAuth();
@@ -31,10 +32,8 @@ const PrivateRoute = ({ children, requireAdmin }) => {
     );
   }
 
-  // Check if this is an SSO callback
   const params = new URLSearchParams(window.location.search);
   if (params.get('sso_data')) {
-    // Let the page render to handle SSO
     return children;
   }
 
@@ -42,7 +41,7 @@ const PrivateRoute = ({ children, requireAdmin }) => {
     return <Navigate to="/login" replace />;
   }
 
-  if (requireAdmin && user?.role?.name !== 'admin') {
+  if (requireAdmin && !isAdmin(user)) {
     return <Navigate to="/dashboard" replace />;
   }
 
@@ -50,25 +49,18 @@ const PrivateRoute = ({ children, requireAdmin }) => {
 };
 
 const DefaultRoute = () => {
-  const { user, loading } = useAuth();
+  const { loading } = useAuth();
 
   if (loading) {
     return null;
   }
 
-  // Check if this is an SSO callback
   const params = new URLSearchParams(window.location.search);
   if (params.get('sso_data')) {
-    // Let the auth context handle SSO
     return null;
   }
 
-  return (
-    <Navigate 
-      to={user?.role?.name === 'candidate' ? '/tickets' : '/dashboard'} 
-      replace 
-    />
-  );
+  return <Navigate to="/dashboard" replace />;
 };
 
 function App() {
@@ -141,16 +133,6 @@ function App() {
               }
             />
             <Route
-              path="/candidates"
-              element={
-                <PrivateRoute requireAdmin>
-                  <MainLayout>
-                    <CandidatesPage />
-                  </MainLayout>
-                </PrivateRoute>
-              }
-            />
-            <Route
               path="/agents"
               element={
                 <PrivateRoute requireAdmin>
@@ -161,9 +143,19 @@ function App() {
               }
             />
             <Route
-              path="departments"
+              path="/employees"
               element={
-                <PrivateRoute>
+                <PrivateRoute requireAdmin>
+                  <MainLayout>
+                    <AgentsPage />
+                  </MainLayout>
+                </PrivateRoute>
+              }
+            />
+            <Route
+              path="/departments"
+              element={
+                <PrivateRoute requireAdmin>
                   <MainLayout>
                     <DepartmentsPage />
                   </MainLayout>
@@ -171,9 +163,19 @@ function App() {
               }
             />
             <Route
-              path="categories"
+              path="/teams"
               element={
-                <PrivateRoute>
+                <PrivateRoute requireAdmin>
+                  <MainLayout>
+                    <TeamsPage />
+                  </MainLayout>
+                </PrivateRoute>
+              }
+            />
+            <Route
+              path="/categories"
+              element={
+                <PrivateRoute requireAdmin>
                   <MainLayout>
                     <CategoriesPage />
                   </MainLayout>
@@ -181,46 +183,28 @@ function App() {
               }
             />
             <Route
-              path="universities"
+              path="/support-emails"
               element={
-                <PrivateRoute>
+                <PrivateRoute requireAdmin>
                   <MainLayout>
-                    <UniversitiesPage />
+                    <SupportEmailsPage />
                   </MainLayout>
                 </PrivateRoute>
               }
             />
             <Route
-              path="programs"
+              path="/settings"
               element={
-                <PrivateRoute>
+                <PrivateRoute requireAdmin>
                   <MainLayout>
-                    <ProgramsPage />
+                    <AdminSettingsPage />
                   </MainLayout>
                 </PrivateRoute>
               }
             />
-            <Route
-              path="batches"
-              element={
-                <PrivateRoute>
-                  <MainLayout>
-                    <BatchesPage />
-                  </MainLayout>
-                </PrivateRoute>
-              }
-            />
-            <Route
-              path="templates"
-              element={
-                <PrivateRoute>
-                  <MainLayout>
-                    <TemplatesPage />
-                  </MainLayout>
-                </PrivateRoute>
-              }
-            />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
+          <ToastContainer position="top-right" autoClose={3500} style={{ zIndex: 9999 }} />
         </Router>
       </ThemeProvider>
     </AuthProvider>

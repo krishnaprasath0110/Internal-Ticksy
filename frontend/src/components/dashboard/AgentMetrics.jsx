@@ -62,7 +62,7 @@ const AgentMetrics = ({ agent, tickets = [], categoryBreakdown = [] }) => {
   const ticketCounts = {
     open: tickets.filter(t => getStatusValue(t.status) === 'open').length,
     in_progress: tickets.filter(t => getStatusValue(t.status) === 'in-progress').length,
-    closed: tickets.filter(t => getStatusValue(t.status) === 'closed').length,
+    closed: tickets.filter(t => ['closed', 'resolved'].includes(getStatusValue(t.status))).length,
     not_applicable: tickets.filter(t => getStatusValue(t.status) === 'not-applicable').length,
     delayed: tickets.filter(t => t.is_delayed === true).length,
   };
@@ -147,7 +147,7 @@ const AgentMetrics = ({ agent, tickets = [], categoryBreakdown = [] }) => {
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: '12px' }}>
                     <Box>
                       <Typography sx={{ fontFamily: "'Bricolage Grotesque', sans-serif", fontSize: '12.5px', fontWeight: 700, color: textPrimary, lineHeight: 1.35 }}>
-                        {category.name || 'Unnamed Category'}
+                        {category.name || category.category || 'Unnamed Category'}
                       </Typography>
                       <Typography sx={{ fontSize: '10.5px', color: textMuted, mt: '2px' }}>
                         {category.department_name || category.department || 'No department'}

@@ -2,30 +2,27 @@ from fastapi_mail import FastMail, MessageSchema, ConnectionConfig
 from fastapi import BackgroundTasks
 from email.parser import Parser
 from email.header import decode_header
+from email.utils import parseaddr, parsedate_to_datetime
 import imaplib
 import email
 import re
 import logging
-from typing import Optional, List
-from sqlalchemy import and_
+from typing import Optional, List, Dict, Any
+from sqlalchemy import and_, or_, func
+from sqlalchemy.exc import IntegrityError
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.db.models.ticket import Ticket
 from app.db.models.thread import Thread
 from app.db.models.user import User
-from app.db.models.category import Category
 from app.db.models.department import Department
-from app.db.models.user_department import UserDepartment
-from app.db.models.program import Program
+from app.db.models.status import Status
+from app.db.models.ticket_activity import TicketActivity
+from app.db.models.notification import Notification
+from app.db.models.support_email_account import SupportEmailAccount
 from datetime import datetime, timedelta, timezone
 from . import email_templates
 import hashlib
-import requests
-import random
-import string
-import time
-from app.core.security import create_access_token
-from app.services.auto_response_service import generate_auto_response
 
 logger = logging.getLogger(__name__)
 
@@ -111,18 +108,20 @@ class EmailService:
             agent_email=agent_email
         )
         
-        # Send emails
-        await self.send_email(
-            candidate_subject,
-            [creator_email],
-            candidate_body
-        )
+        # Send email once to requester + once per agent (instead of duplicate requester emails)
+        if creator_email:
+            await self.send_email(
+                candidate_subject,
+                [creator_email],
+                candidate_body
+            )
         
-        await self.send_email(
-            agent_subject,
-            [agent_email],
-            agent_body
-        )
+        if agent_email:
+            await self.send_email(
+                agent_subject,
+                [agent_email],
+                agent_body
+            )
 
     async def send_thread_notification(
         self,
@@ -174,22 +173,53 @@ class EmailService:
         recipients: List[str]
     ):
         """Send notification to agent when a ticket is reassigned to them"""
-        # Create subject line
         subject = f"""[Ticket #{ticket_id}] {title} - Reassigned to You"""
-        
-        # Use reassign template
         body = email_templates.get_reassign_template(
             ticket_id=ticket_id,
             title=title,
             recipient_email=recipients[0]
         )
-            
-        # Send email
         await self.send_email(
             subject,
             recipients,
             body
         )
+
+    async def send_ticket_assignment_email(
+        self,
+        *,
+        ticket_id: int,
+        title: str,
+        description: str,
+        agent_name: str,
+        agent_email: str,
+        department_name: Optional[str] = None,
+        team_name: Optional[str] = None,
+        sender_info: Optional[str] = None,
+        assigned_by: Optional[str] = None,
+        note: Optional[str] = None,
+        is_queue_broadcast: bool = False,
+    ) -> bool:
+        """Send detailed assignment notification email to an agent (direct assignment or queue routing)."""
+        subject = (
+            f"[Ticket #{ticket_id}] {title} - New Ticket in {department_name or 'Department'} Queue"
+            if is_queue_broadcast
+            else f"[Ticket #{ticket_id}] {title} - Assigned to You"
+        )
+        body = email_templates.get_ticket_assignment_agent_template(
+            ticket_id=ticket_id,
+            title=title,
+            description=description,
+            agent_name=agent_name,
+            agent_email=agent_email,
+            department_name=department_name,
+            team_name=team_name,
+            sender_info=sender_info,
+            assigned_by=assigned_by,
+            note=note,
+            is_queue_broadcast=is_queue_broadcast,
+        )
+        return await self.send_email(subject=subject, recipients=[agent_email], body=body)
 
     async def send_ticket_closed_notification(
         self,
@@ -257,7 +287,7 @@ class EmailService:
             title=title,
             created_at=created_at.strftime("%Y-%m-%d %H:%M:%S"),
             tat_hours=tat_hours,
-            # agent_name=recipients[0]
+            recipient_email=recipients[0] if recipients else "",
         )
         await self.send_email(
             subject,
@@ -373,590 +403,433 @@ class EmailService:
             
         return content.strip()
 
-    async def process_email_replies(self, background_tasks: BackgroundTasks):
-        """Process incoming email replies and create ticket threads"""
+    @staticmethod
+    def _decode_mime_header(raw_val: Optional[str]) -> str:
+        if not raw_val:
+            return ""
+        decoded_parts = decode_header(raw_val)
+        out = []
+        for content, encoding in decoded_parts:
+            if isinstance(content, bytes):
+                out.append(content.decode(encoding or "utf-8", errors="ignore"))
+            else:
+                out.append(str(content))
+        return "".join(out).strip()
+
+    @staticmethod
+    def _extract_email_body(msg) -> str:
+        raw_text = ""
+        if msg.is_multipart():
+            html_fallback = ""
+            for part in msg.walk():
+                ctype = (part.get_content_type() or "").lower()
+                disp = str(part.get("Content-Disposition") or "").lower()
+                if "attachment" in disp:
+                    continue
+                payload = part.get_payload(decode=True)
+                if payload is None:
+                    continue
+                charset = part.get_content_charset() or "utf-8"
+                text = payload.decode(charset, errors="ignore")
+                if ctype == "text/plain":
+                    raw_text = text
+                    break
+                if ctype == "text/html" and not html_fallback:
+                    html_fallback = re.sub(r"<[^>]+>", " ", text)
+            if not raw_text:
+                raw_text = html_fallback
+        else:
+            payload = msg.get_payload(decode=True)
+            if isinstance(payload, bytes):
+                charset = msg.get_content_charset() or "utf-8"
+                raw_text = payload.decode(charset, errors="ignore")
+            else:
+                raw_text = str(msg.get_payload() or "")
+        return raw_text.strip()
+
+    @staticmethod
+    def _clean_message_id(raw_id: Optional[str], fallback_seed: str = "") -> str:
+        val = (raw_id or "").strip()
+        if val.startswith("<") and val.endswith(">"):
+            val = val[1:-1].strip()
+        if not val and fallback_seed:
+            val = "generated-" + hashlib.sha256(fallback_seed.encode("utf-8")).hexdigest()[:48]
+        return val[:510]
+
+    @staticmethod
+    def _find_reply_ticket(db, subject: str, references: str, in_reply_to: str) -> Optional[Ticket]:
+        ticket_id_match = re.search(r"\[Ticket #(\d+)\]", subject or "")
+        if ticket_id_match:
+            t = db.query(Ticket).filter(Ticket.id == int(ticket_id_match.group(1))).first()
+            if t:
+                return t
+
+        raw_refs = []
+        if references:
+            raw_refs.extend([r.strip() for r in references.split() if r.strip()])
+        if in_reply_to:
+            val = in_reply_to.strip()
+            if val and val not in raw_refs:
+                raw_refs.append(val)
+
+        candidates = set()
+        for r in raw_refs:
+            candidates.add(r)
+            if r.startswith("<") and r.endswith(">"):
+                candidates.add(r[1:-1])
+            else:
+                candidates.add(f"<{r}>")
+
+        if candidates:
+            return db.query(Ticket).filter(Ticket.email_message_id.in_(list(candidates))).first()
+        return None
+
+    async def ingest_parsed_email(
+        self,
+        db,
+        *,
+        source_account_id: Optional[int],
+        support_email: Optional[str],
+        sender_email: str,
+        sender_name: Optional[str],
+        subject: str,
+        body: str,
+        message_id: Optional[str] = None,
+        in_reply_to: Optional[str] = None,
+        references: Optional[str] = None,
+        received_at: Optional[datetime] = None,
+        background_tasks: Optional[BackgroundTasks] = None,
+    ) -> Dict[str, Any]:
+        """
+        Idempotently ingest a parsed email into Stage 1 Initial Triage (`initial_triage`)
+        or attach it as a thread reply onto an existing ticket.
+        """
+        norm_sender = (sender_email or "").strip().lower()
+        if not norm_sender:
+            return {"action": "skipped_empty_sender"}
+
+        clean_subject = (subject or "").strip() or "Email Inquiry"
+        clean_body = self._clean_reply(body or "") or "(No message body)"
+        clean_msg_id = self._clean_message_id(
+            message_id,
+            fallback_seed=f"{norm_sender}|{clean_subject}|{received_at or ''}|{clean_body[:200]}",
+        )
+
+        # Deduplicate strictly on Message-ID before creating any ticket
+        existing = db.query(Ticket).filter(Ticket.email_message_id == clean_msg_id).first()
+        if existing:
+            logger.info(f"Duplicate email ignored (Message-ID={clean_msg_id}, ticket_id={existing.id})")
+            return {"action": "skipped_duplicate", "ticket_id": existing.id}
+
+        sender_user = (
+            db.query(User)
+            .filter(func.lower(User.email) == norm_sender, User.is_active == True)
+            .first()
+        )
+
+        # Check reply threading
+        reply_ticket = self._find_reply_ticket(db, clean_subject, references or "", in_reply_to or "")
+        if reply_ticket:
+            sender_label = (sender_name or "").strip()
+            msg_text = clean_body
+            if not sender_user:
+                display_who = f"{sender_label} <{norm_sender}>" if sender_label else norm_sender
+                msg_text = f"[Email reply from {display_who}]\n\n{clean_body}"
+
+            db.add(Thread(
+                ticket_id=reply_ticket.id,
+                user_id=sender_user.id if sender_user else None,
+                message=msg_text,
+                attachments=[],
+                is_system=False,
+            ))
+            db.add(TicketActivity(
+                ticket_id=reply_ticket.id,
+                user_id=sender_user.id if sender_user else None,
+                action="EMAIL_REPLY_RECEIVED",
+                old_value=reply_ticket.routing_stage,
+                new_value=norm_sender,
+            ))
+            if reply_ticket.assigned_to:
+                db.add(Notification(
+                    user_id=reply_ticket.assigned_to,
+                    ticket_id=reply_ticket.id,
+                    title=f"New reply on Ticket #{reply_ticket.id}",
+                    message=f"Email reply received from {sender_label or norm_sender}",
+                ))
+            db.commit()
+            return {"action": "reply_added", "ticket_id": reply_ticket.id}
+
+        open_status = db.query(Status).filter(func.lower(Status.name) == "open").first()
+        if not open_status:
+            open_status = db.query(Status).order_by(Status.id.asc()).first()
+
+        new_ticket = Ticket(
+            title=clean_subject[:250],
+            description=clean_body,
+            attachments=[],
+            created_by=sender_user.id if sender_user else None,
+            assigned_to=None,
+            department_id=None,
+            team_id=None,
+            category_id=None,
+            status_id=open_status.id if open_status else 1,
+            priority="medium",
+            routing_stage="initial_triage",
+            source_email_account_id=source_account_id,
+            sender_email=norm_sender,
+            sender_name=(sender_name or "").strip() or None,
+            email_message_id=clean_msg_id,
+            email_references=references or None,
+            email_received_at=received_at or datetime.now(timezone.utc),
+        )
+        db.add(new_ticket)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            dup = db.query(Ticket).filter(Ticket.email_message_id == clean_msg_id).first()
+            return {"action": "skipped_duplicate", "ticket_id": dup.id if dup else None}
+
+        db.add(TicketActivity(
+            ticket_id=new_ticket.id,
+            user_id=sender_user.id if sender_user else None,
+            action="EMAIL_INGESTED",
+            old_value=support_email or "",
+            new_value="initial_triage",
+        ))
+
+        initial_agents = (
+            db.query(User)
+            .filter(User.is_active == True, User.is_initial_agent == True)
+            .all()
+        )
+        for agent in initial_agents:
+            db.add(Notification(
+                user_id=agent.id,
+                ticket_id=new_ticket.id,
+                title=f"New Initial Triage Ticket #{new_ticket.id}",
+                message=f"Email from {sender_name or norm_sender}: {clean_subject[:120]}",
+            ))
+
+        db.commit()
+        db.refresh(new_ticket)
+
+        sender_display = f"{(sender_name or '').strip()} <{norm_sender}>" if (sender_name or '').strip() else norm_sender
+        for agent in initial_agents:
+            if not agent.email:
+                continue
+            try:
+                if background_tasks is not None:
+                    background_tasks.add_task(
+                        self.send_ticket_assignment_email,
+                        ticket_id=new_ticket.id,
+                        title=new_ticket.title,
+                        description=new_ticket.description,
+                        agent_name=agent.name,
+                        agent_email=agent.email,
+                        department_name="Initial Support Group",
+                        sender_info=sender_display,
+                        is_queue_broadcast=True,
+                    )
+                else:
+                    await self.send_ticket_assignment_email(
+                        ticket_id=new_ticket.id,
+                        title=new_ticket.title,
+                        description=new_ticket.description,
+                        agent_name=agent.name,
+                        agent_email=agent.email,
+                        department_name="Initial Support Group",
+                        sender_info=sender_display,
+                        is_queue_broadcast=True,
+                    )
+            except Exception:
+                logger.exception(f"Failed notifying initial agent {agent.email} for Ticket #{new_ticket.id}")
+
+        return {"action": "created", "ticket_id": new_ticket.id, "routing_stage": "initial_triage"}
+
+    async def process_email_replies(self, background_tasks: Optional[BackgroundTasks] = None):
+        """Poll all active configured SupportEmailAccount IMAP inboxes (with .env fallback)."""
         with SessionLocal() as db:
-            # Get programs with email configuration
-            programs = db.query(Program).filter(
-                Program.email.isnot(None),
-                Program.email_password.isnot(None)
-            ).all()
-            
-            if not programs:
-                return
-            
-            logger.info(f"Processing emails for {len(programs)} programs")
-                
-            for program in programs:
-                try:
-                    host = settings.IMAP_HOST
-                    port = settings.IMAP_PORT
-                    username = program.email
-                    password = program.email_password
-                    
-                    if username and password:
-                        await self._process_email_account(
-                            background_tasks,
-                            host,
-                            port,
-                            username,
-                            password,
-                            program_id=program.id
-                        )
-                except Exception as e:
-                    logger.error(f"Error processing program email {program.email}: {str(e)}")
-        
-        logger.info("Email processing completed")
-    
+            accounts = (
+                db.query(SupportEmailAccount)
+                .filter(SupportEmailAccount.is_active == True)
+                .order_by(SupportEmailAccount.id.asc())
+                .all()
+            )
+            account_configs = [
+                {
+                    "id": acc.id,
+                    "email": acc.email_address,
+                    "host": acc.imap_host,
+                    "port": acc.imap_port,
+                    "username": acc.imap_username,
+                    "password": acc.imap_password,
+                    "use_ssl": acc.use_ssl,
+                }
+                for acc in accounts
+            ]
+
+        for cfg in account_configs:
+            if not cfg["password"] or cfg["password"].startswith("mock_"):
+                continue
+            try:
+                await self._process_email_account(
+                    background_tasks=background_tasks,
+                    host=cfg["host"],
+                    port=cfg["port"],
+                    username=cfg["username"],
+                    password=cfg["password"],
+                    use_ssl=cfg["use_ssl"],
+                    source_account_id=cfg["id"],
+                    support_email=cfg["email"],
+                )
+            except Exception as exc:
+                logger.warning(f"IMAP polling failed for {cfg['email']}: {exc}")
+
+        configured_emails = {cfg["email"].strip().lower() for cfg in account_configs if cfg.get("email")}
+        env_imap_user = (settings.IMAP_USER or "").strip()
+        if (
+            env_imap_user
+            and env_imap_user.lower() != "apikey"
+            and env_imap_user.lower() not in configured_emails
+            and settings.IMAP_PASSWORD
+            and not settings.IMAP_PASSWORD.startswith("mock_")
+        ):
+            try:
+                await self._process_email_account(
+                    background_tasks=background_tasks,
+                    host=settings.IMAP_HOST,
+                    port=settings.IMAP_PORT,
+                    username=env_imap_user,
+                    password=settings.IMAP_PASSWORD,
+                    use_ssl=True,
+                    source_account_id=None,
+                    support_email=env_imap_user,
+                )
+            except Exception as exc:
+                logger.warning(f".env IMAP polling failed for {env_imap_user}: {exc}")
+
     async def _process_email_account(
-        self, 
-        background_tasks: BackgroundTasks, 
-        host: str, 
-        port: int, 
-        username: str, 
+        self,
+        background_tasks: Optional[BackgroundTasks],
+        host: str,
+        port: int,
+        username: str,
         password: str,
-        program_id: int = None
+        use_ssl: bool = True,
+        source_account_id: Optional[int] = None,
+        support_email: Optional[str] = None,
     ):
-        """Process emails from a specific email account"""
-        # Runs on a scheduler; keep as DEBUG to avoid log noise.
-        logger.debug(f"Connecting to email server {host}:{port} with username {username}")
+        """Fetch unread emails from an IMAP inbox and ingest into Ticksy."""
         mail = None
         inbox_selected = False
         try:
-            # Create a new IMAP connection
-            try:
-                mail = imaplib.IMAP4_SSL(host, port)
-            except Exception as e:
-                logger.warning(f"Failed to establish IMAP connection for {username}: {e}")
+            mail = imaplib.IMAP4_SSL(host, port) if use_ssl else imaplib.IMAP4(host, port)
+            mail.login(username, password)
+            status_code, _ = mail.select("INBOX")
+            if status_code != "OK":
+                logger.warning(f"Failed to select INBOX for {username}")
                 return
-            
-            try:
-                mail.login(username, password)
-            except Exception as e:
-                logger.warning(f"IMAP login failed for {username}: {e}")
-                return
-            
-            try:
-                status, mailbox_data = mail.select('INBOX')
-                if status != 'OK':
-                    logger.warning(f"Failed to select INBOX for {username}: {status}")
-                    return
-                inbox_selected = True
-            except Exception as e:
-                logger.warning(f"Error selecting INBOX for {username}: {e}")
+            inbox_selected = True
+
+            check_window_minutes = 30
+            since_date = (datetime.now(timezone.utc) - timedelta(minutes=check_window_minutes)).strftime("%d-%b-%Y")
+            status_code, message_numbers = mail.search(None, f"(UNSEEN SINCE {since_date})")
+            if status_code != "OK" or not message_numbers or not message_numbers[0]:
                 return
 
-            # Get date for last 5 minutes in IMAP date format
-            # Import the configuration from main.py
-            from app.main import EMAIL_CHECK_WINDOW_MINUTES
-            check_window_minutes = EMAIL_CHECK_WINDOW_MINUTES if 'EMAIL_CHECK_WINDOW_MINUTES' in dir() else 5
-            
-            last_check_time = (datetime.now(timezone.utc) - timedelta(minutes=check_window_minutes)).strftime("%d-%b-%Y")
-            
-            # Search for unread emails from the last N minutes
-            search_criteria = f'(UNSEEN SINCE {last_check_time})'
-            # Too noisy at INFO (runs on a scheduler); keep as DEBUG.
-            logger.debug(f"Searching for emails from last {check_window_minutes} minutes with criteria: {search_criteria}")
-            status, message_numbers = mail.search(None, search_criteria)
-            
-            if status != 'OK':
-                logger.error(f"Failed to search emails: {status}")
-                return
-            
-            if not message_numbers[0]:
-                logger.debug("No unread emails found")
-                return
-                
-            email_count = len(message_numbers[0].split())
-            logger.info(f"Found {email_count} unread emails")
-            
             for num in message_numbers[0].split():
                 try:
-                    status, msg_data = mail.fetch(num, '(RFC822)')
-                    
-                    if status != 'OK':
-                        logger.error(f"Failed to fetch email {num}: {status}")
+                    status_code, msg_data = mail.fetch(num, "(RFC822)")
+                    if status_code != "OK" or not msg_data:
                         continue
-                        
-                    if not msg_data or not msg_data[0]:
-                        logger.error(f"No data returned for email {num}")
-                        continue
-                    
-                    # Handle different response formats
-                    email_body = None
+
+                    raw_bytes = None
                     if isinstance(msg_data[0], tuple) and len(msg_data[0]) > 1:
-                        email_body = msg_data[0][1]
+                        raw_bytes = msg_data[0][1]
                     else:
-                        # Try to find the email body in the response
                         for part in msg_data:
                             if isinstance(part, tuple) and len(part) > 1:
-                                email_body = part[1]
+                                raw_bytes = part[1]
                                 break
-                    
-                    if not email_body:
-                        logger.error(f"Could not extract email body from response for email {num}")
+                    if not raw_bytes:
                         continue
-                      
-                    # Parse the email
-                    parser = Parser()
-                    msg = parser.parsestr(email_body.decode())
-                    
-                    # Extract and decode subject early
-                    raw_subject = msg.get('subject', '') or ""
-                    # Decode MIME encoded-word format (RFC 2047)
-                    decoded_parts = decode_header(raw_subject)
-                    subject_parts = []
-                    for content, encoding in decoded_parts:
-                        if isinstance(content, bytes):
-                            # Decode bytes using the specified encoding or utf-8 as fallback
-                            subject_parts.append(content.decode(encoding or 'utf-8', errors='ignore'))
-                        else:
-                            subject_parts.append(content)
-                    subject = ''.join(subject_parts)
-                    
-                    # Extract sender email early and verify user exists in database
-                    sender_email = email.utils.parseaddr(msg['from'])[1]
-                    with SessionLocal() as db:
-                        user = db.query(User).filter(User.email == sender_email).first()
-                        if not user:
-                            logger.warning(f"⚠ Email from {sender_email} rejected - user not found in database. Email kept unread.")
-                            # DO NOT MARK EMAIL AS READ
-                            continue  # Skip to next email without marking as read
-                        
-                        # Only internal employees may create or reply to tickets by email.
-                        if user.role.name != "employee":
-                            logger.warning(f"Email from {sender_email} ({user.name}) rejected - sender is not an employee. Email kept unread.")
-                            # DO NOT MARK EMAIL AS READ
-                            continue  # Skip to next email without marking as read
-                        
-                        logger.info(f"Processing email from employee {user.name} ({sender_email}): {subject[:50]}...")
-                    
-                    # Extract message headers
-                    message_id = msg.get('Message-ID', '')
-                    clean_message_id = message_id[1:-1] if message_id.startswith('<') and message_id.endswith('>') else message_id
-                    references = msg.get('References', '')
-                    in_reply_to = msg.get('In-Reply-To', '')
-                    
-                    # Check if this is a reply to an existing ticket
-                    is_reply = False
-                    ticket_id = None
-                    
-                    # First check if subject contains ticket number in format [Ticket #123]
-                    ticket_id_match = re.search(r'\[Ticket #(\d+)\]', subject)
-                    if ticket_id_match:
-                        ticket_id = int(ticket_id_match.group(1))
-                        logger.info(f"Found ticket ID in subject: {ticket_id}")
-                        is_reply = True
-                    
-                    # Then check if it has References or In-Reply-To headers
-                    elif references or in_reply_to:
-                        logger.info("Email has References or In-Reply-To headers, likely a reply")
-                        is_reply = True
-                    
-                    # If this is a reply, try to find the existing ticket
-                    if is_reply:
-                        logger.info("Processing as a reply to an existing ticket")
-                        
-                        # Try to find ticket by ID first if we have it from subject
-                        if ticket_id:
-                            with SessionLocal() as db:
-                                ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-                                if ticket:
-                                    logger.info(f"Found ticket with ID {ticket_id} from subject line")
-                                else:
-                                    logger.warning(f"Ticket ID {ticket_id} from subject not found in database")
-                                    ticket_id = None
-                        
-                        # If no ticket ID from subject or not found in DB, try message ID references
-                        if not ticket_id:
-                            # Try to find by message ID references
-                            ref_ids = []
-                            
-                            # Extract message IDs from References and In-Reply-To
-                            if references:
-                                ref_ids.extend([ref.strip() for ref in references.split() if ref.strip()])
-                            
-                            if in_reply_to:
-                                in_reply_id = in_reply_to.strip()
-                                if in_reply_id and in_reply_id not in ref_ids:
-                                    ref_ids.append(in_reply_id)
-                            
-                            # Clean up message IDs (remove angle brackets)
-                            clean_ref_ids = []
-                            for ref_id in ref_ids:
-                                if ref_id.startswith('<') and ref_id.endswith('>'):
-                                    clean_ref_ids.append(ref_id[1:-1])
-                                else:
-                                    clean_ref_ids.append(ref_id)
-                            
-                            logger.info(f"Looking for tickets with message IDs: {clean_ref_ids}")
-                            
-                            # Try to find ticket by message ID
-                            if clean_ref_ids:
-                                for ref_id in clean_ref_ids:
-                                    with SessionLocal() as db:
-                                        # Try exact match first
-                                        ticket = db.query(Ticket).filter(Ticket.email_message_id == ref_id).first()
-                                        if ticket:
-                                            ticket_id = ticket.id
-                                            break
-                                        
-                                        # Try with angle brackets if not found (in case stored with brackets)
-                                        if not ticket and not (ref_id.startswith('<') and ref_id.endswith('>')):
-                                            bracketed_ref_id = f"<{ref_id}>"
-                                            ticket = db.query(Ticket).filter(Ticket.email_message_id == bracketed_ref_id).first()
-                                            if ticket:
-                                                ticket_id = ticket.id
-                                                break
-                                        
-                                        # Try without angle brackets if not found (in case stored without brackets)
-                                        if not ticket and ref_id.startswith('<') and ref_id.endswith('>'):
-                                            unbracketed_ref_id = ref_id[1:-1]
-                                            ticket = db.query(Ticket).filter(Ticket.email_message_id == unbracketed_ref_id).first()
-                                            if ticket:
-                                                ticket_id = ticket.id
-                                                logger.info(f"Found ticket with ID {ticket_id} matching unbracketed reference {unbracketed_ref_id}")
-                                                break
-                        
-                        # If we still haven't found a ticket, this might be a reply to an email that wasn't properly tracked
-                        # In this case, we'll treat it as a new ticket
-                        if not ticket_id:
-                            logger.info("Could not find existing ticket for this reply, treating as new ticket")
-                            is_reply = False
-                    
-                    # If this is a reply, create a thread
-                    if is_reply:
-                        # Get the email content
-                        if msg.is_multipart():
-                            content = ''
-                            for part in msg.walk():
-                                if part.get_content_type() == "text/plain":
-                                    content = part.get_payload(decode=True).decode()
-                                    break
-                        else:
-                            content = msg.get_payload(decode=True).decode()
-                        
-                        # Clean up quoted text and signatures
-                        content = self._clean_reply(content)
-                        
-                        with SessionLocal() as db:
-                            # First check if the user exists in our database
-                            # user = db.query(User).filter(User.email == email.utils.parseaddr(msg['from'])[1]).first()
-                            # if not user:
-                            #     logger.info(f"Skipping email from {email.utils.parseaddr(msg['from'])[1]} - user not found in database")
-                            #     # Mark email as read and continue
-                            #     mail.store(num, '+FLAGS', '\\Seen')
-                            #     continue
-                            
-                            # Process as reply - use the thread creation endpoint
-                            ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-                            if not ticket:
-                                continue
-                            
-                            # Get user for API authentication
-                            email_user = db.query(User).filter(User.id == user.id).first()
-                            if not email_user:
-                                logger.error(f"Email user with ID {user.id} not found")
-                                continue
-                            
-                            # Create access token for email user
-                            access_token = create_access_token(subject=email_user.email)
-                            
-                            # Set up headers for API requests
-                            headers = {
-                                "Authorization": f"Bearer {access_token}",
-                                "Content-Type": "application/json"
-                            }
-                            
-                            # Create thread via API endpoint
-                            try:
-                                # Call the thread creation endpoint
-                                api_url = f"{settings.API_URL}/tickets/{ticket_id}/threads"
-                                logger.info(f"Calling thread creation API")
-                                
-                                # Use form data instead of JSON for the message parameter
-                                form_data = {"message": content}
-                                
-                                # Make API request
-                                try:
-                                    response = requests.post(
-                                        api_url,
-                                        data=form_data,  # Use form data instead of JSON
-                                        headers={
-                                            "Authorization": f"Bearer {access_token}"
-                                            # Don't set Content-Type for form data, requests will set it automatically
-                                        }
-                                    )
-                                    
-                                    logger.info(f"API response status: {response.status_code}")
-                                    if response.status_code == 200 or response.status_code == 201:
-                                        logger.info(f"Thread created for ticket #{ticket_id} via API")
-                                        try:
-                                            response_data = response.json()
-                                            logger.info(f"API response data: {response_data}")
-                                        except Exception as json_error:
-                                            logger.warning(f"Could not parse API response as JSON: {str(json_error)}")
-                                            logger.warning(f"Raw response content: {response.text[:500]}")
-                                    else:
-                                        logger.warning(f"API thread creation failed with status {response.status_code}")
-                                        logger.warning(f"Response content: {response.text[:500]}")
-                                        # Fallback to direct DB creation if API fails
-                                        logger.warning(f"API thread creation failed, using direct DB creation")
-                                        raise Exception("API thread creation failed")
-                                        
-                                except Exception as request_error:
-                                    logger.error(f"Error making API request: {str(request_error)}", exc_info=True)
-                                    # This will be caught by the outer except block which will handle the fallback
-                                    raise
-                            except Exception as e:
-                                logger.error(f"Error creating thread: {str(e)}")
-                                # Fallback to direct DB creation
-                                thread = Thread(
-                                    ticket_id=ticket_id,
-                                    user_id=user.id,
-                                    message=content
-                                )
-                                db.add(thread)
-                                db.commit()
 
-                            # Notify assigned agent
-                            agent = db.query(User).filter(User.id == ticket.assigned_to).first()
-                            if agent:
-                                await self.send_thread_notification(
-                                    background_tasks=background_tasks,
-                                    ticket_id=ticket_id,
-                                    title=ticket.title,
-                                    sender_name=user.name,
-                                    message=content,
-                                    recipient_name=agent.name,
-                                    recipient_email=agent.email,
-                                    is_agent_recipient=True
-                                )
-                    
-                    else:
-                        # This is a new ticket creation email
-                        logger.info("Processing as new ticket creation")
-                        
-                        # Get a database session
-                        with SessionLocal() as db:
-                            # Check if a ticket with this message ID already exists
-                            existing_ticket = db.query(Ticket).filter(Ticket.email_message_id == clean_message_id).first()
-                            if existing_ticket:
-                                logger.warning(f"Ticket already exists for message ID {clean_message_id}, skipping creation")
-                                continue
-                            
-                            # Get General department
-                            department = db.query(Department).filter(Department.name == "General").first()
-                            if not department:
-                                logger.error("General department not found")
-                                continue
-                            
-                            # Get General category
-                            category = db.query(Category).filter(Category.name == "General").first()
-                            if not category:
-                                # Fallback to category ID 3
-                                category = db.query(Category).filter(Category.id == 3).first()
-                                if not category:
-                                    logger.error("General category not found")
-                                    continue
-                            
-                            # Find an agent from General department
-                            dept_agent = db.query(User)\
-                                .join(UserDepartment)\
-                                .filter(UserDepartment.department_id == department.id)\
-                                .filter(User.role_id == 2)\
-                                .first()
-                            
-                            if not dept_agent:
-                                # Fallback to any agent
-                                dept_agent = db.query(User).filter(User.role_id == 2).first()
-                                if not dept_agent:
-                                    logger.error("No agent found")
-                                    continue
-                            
-                            # Get the email content
-                            if msg.is_multipart():
-                                content = ''
-                                for part in msg.walk():
-                                    if part.get_content_type() == "text/plain":
-                                        content = part.get_payload(decode=True).decode()
-                                        break
-                            else:
-                                content = msg.get_payload(decode=True).decode()
-                            
-                            # Clean up quoted text and signatures
-                            content = self._clean_reply(content)
-                            
-                            # Create new ticket via API endpoint
-                            try:
-                                # Get user for API authentication
-                                email_user = db.query(User).filter(User.id == user.id).first()
-                                if not email_user:
-                                    logger.error(f"Email user with ID {user.id} not found")
-                                    continue
-                                
-                                # Create access token for email user
-                                access_token = create_access_token(subject=email_user.email)
-                                
-                                # Set up headers for API requests
-                                headers = {
-                                    "Authorization": f"Bearer {access_token}"
-                                }
-                                
-                                # Prepare ticket data - Always store message ID for incoming emails
-                                ticket_data = {
-                                    "title": subject or "Email Ticket",
-                                    "description": content,
-                                    "created_by": user.id,
-                                    "assigned_to": dept_agent.id,
-                                    "category_id": category.id,
-                                    "status_id": 1,  # New status
-                                    "email_message_id": clean_message_id
-                                }
-                                
-                                # Add program_id if available
-                                if program_id:
-                                    ticket_data["program_id"] = program_id
-                                    logger.info(f"Adding program_id {program_id} to ticket")
-                                
-                                # Call the ticket creation endpoint
-                                api_url = f"{settings.API_URL}/tickets/"
-                                logger.info(f"Calling ticket creation API: {api_url}")
-                                logger.info(f"Ticket data: {ticket_data}")
-                                
-                                try:
-                                    # Use form data instead of JSON
-                                    response = requests.post(
-                                        api_url,
-                                        data=ticket_data,
-                                        headers=headers
-                                    )
-                                    
-                                    logger.info(f"API response status: {response.status_code}")
-                                    if response.status_code == 200 or response.status_code == 201:
-                                        logger.info(f"Ticket created via API for email from {email.utils.parseaddr(msg['from'])[1]}")
-                                        try:
-                                            response_data = response.json()
-                                            logger.info(f"API response data: {response_data}")
-                                            
-                                            # Generate AI auto-response for the new ticket
-                                            if 'id' in response_data:
-                                                ticket_id = response_data['id']
-                                                logger.info(f"Triggering AI auto-response for ticket {ticket_id}")
-                                                # Add a small delay to ensure the ticket is committed to the database
-                                                time.sleep(1)
-                                                # generate_auto_response(
-                                                #     ticket_id=ticket_id,
-                                                #     title=subject or "Email Ticket",
-                                                #     description=content
-                                                # )
-                                        except Exception as json_error:
-                                            logger.warning(f"Could not parse API response as JSON: {str(json_error)}")
-                                            logger.warning(f"Raw response content: {response.text[:500]}")
-                                    else:
-                                        logger.warning(f"API ticket creation failed with status {response.status_code}")
-                                        logger.warning(f"Response content: {response.text[:500]}")
-                                        # Fallback to direct DB creation if API fails
-                                        logger.warning(f"API ticket creation failed, using direct DB creation")
-                                        raise Exception("API ticket creation failed")
-                                        
-                                except Exception as request_error:
-                                    logger.error(f"Error making API request: {str(request_error)}", exc_info=True)
-                                    # This will be caught by the outer except block which will handle the fallback
-                                    raise
-                            except Exception as e:
-                                logger.error(f"Error creating ticket: {str(e)}")
-                                # Fallback to direct DB creation
-                                ticket_data = {
-                                    "title": subject or "Email Ticket",
-                                    "description": content,
-                                    "created_by": user.id,
-                                    "assigned_to": dept_agent.id,
-                                    "category_id": category.id,
-                                    "status_id": 1,
-                                    "email_message_id": clean_message_id
-                                }
-                                
-                                # Add program_id if available
-                                if program_id:
-                                    ticket_data["program_id"] = program_id
-                                    
-                                ticket = Ticket(**ticket_data)
-                                db.add(ticket)
-                                db.commit()
-                                
-                                # Generate AI auto-response for the new ticket
-                                try:
-                                    logger.info(f"Triggering AI auto-response for ticket {ticket.id}")
-                                    # generate_auto_response(
-                                    #     ticket_id=ticket.id,
-                                    #     title=ticket.title,
-                                    #     description=ticket.description
-                                    # )
-                                except Exception as auto_response_error:
-                                    logger.error(f"Failed to generate AI auto-response: {str(auto_response_error)}", exc_info=True)
-                                
-                                # Notify assigned agent
-                                agent = db.query(User).filter(User.id == dept_agent.id).first()
-                                if agent:
-                                    await self.send_ticket_creation_notification(
-                                        background_tasks=background_tasks,
-                                        ticket_id=ticket.id,
-                                        title=ticket.title,
-                                        description=ticket.description,
-                                        creator_name=user.name,
-                                        agent_name=agent.name,
-                                        creator_email=user.email,
-                                        agent_email=agent.email
-                                    )
-                    
-                    # Mark email as read
-                    mail.store(num, '+FLAGS', '\\Seen')
-                    
-                except Exception as e:
-                    logger.error(f"Error processing email: {str(e)}", exc_info=True)
-                    continue
-            
-        except Exception as e:
-            logger.warning(f"Error in email processing for {username}: {e}")
+                    msg = Parser().parsestr(raw_bytes.decode("utf-8", errors="ignore"))
+                    subject = self._decode_mime_header(msg.get("subject"))
+                    sender_name, sender_email = parseaddr(msg.get("from", ""))
+                    sender_name = self._decode_mime_header(sender_name)
+                    body = self._extract_email_body(msg)
+
+                    received_at = None
+                    raw_date = msg.get("Date")
+                    if raw_date:
+                        try:
+                            dt = parsedate_to_datetime(raw_date)
+                            received_at = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+                        except Exception:
+                            received_at = datetime.now(timezone.utc)
+
+                    with SessionLocal() as db:
+                        await self.ingest_parsed_email(
+                            db,
+                            source_account_id=source_account_id,
+                            support_email=support_email or username,
+                            sender_email=sender_email,
+                            sender_name=sender_name,
+                            subject=subject,
+                            body=body,
+                            message_id=msg.get("Message-ID"),
+                            in_reply_to=msg.get("In-Reply-To"),
+                            references=msg.get("References"),
+                            received_at=received_at,
+                            background_tasks=background_tasks,
+                        )
+                    mail.store(num, "+FLAGS", "\\Seen")
+                except Exception as exc:
+                    logger.error(f"Error ingesting email {num} from {username}: {exc}", exc_info=True)
         finally:
+            if source_account_id:
+                try:
+                    with SessionLocal() as db:
+                        acc = db.query(SupportEmailAccount).filter(SupportEmailAccount.id == source_account_id).first()
+                        if acc:
+                            acc.last_checked_at = datetime.now(timezone.utc)
+                            db.commit()
+                except Exception:
+                    pass
             if mail:
                 if inbox_selected:
                     try:
                         mail.close()
-                    except Exception as e:
-                        logger.warning(f"Error closing IMAP mailbox for {username}: {e}")
+                    except Exception:
+                        pass
                 try:
-                    if getattr(mail, 'state', None) in ('AUTH', 'SELECTED'):
+                    if getattr(mail, "state", None) in ("AUTH", "SELECTED"):
                         mail.logout()
-                except Exception as e:
-                    logger.warning(f"Error logging out IMAP connection for {username}: {e}")
-
+                except Exception:
+                    pass
 
     async def notify_ticket_participants(self, db, ticket_id, message, sender_email):
-        # Get ticket participants
         participants = db.query(User).join(Thread).filter(Thread.ticket_id == ticket_id).all()
-        
-        # Get sender's user ID
         sender = db.query(User).filter(User.email == sender_email).first()
-        
-        # Remove sender from participants
-        participants = [p for p in participants if p.id != sender.id]
-        
-        # Send notification to participants
+        if sender:
+            participants = [p for p in participants if p.id != sender.id]
+
         for participant in participants:
             background_tasks = BackgroundTasks()
             await self.send_thread_notification(
                 background_tasks=background_tasks,
                 ticket_id=ticket_id,
                 title="Ticket Reply",
-                sender_name=sender.name,
+                sender_name=sender.name if sender else sender_email,
                 message=message,
+                recipient_name=participant.name,
                 recipient_email=participant.email,
-                is_agent_recipient=participant.role_id == 2
+                is_agent_recipient=True,
             )
-            await background_tasks()
-    
+
     async def send_delayed_ticket_notification(
         self,
         email: str,
@@ -970,10 +843,7 @@ class EmailService:
         """Send notification when a ticket has exceeded its TAT"""
         try:
             subject = f"[DELAYED] Ticket #{ticket_id} - {ticket_title}"
-            
-            # Format the created_at time for the template
             created_at_str = created_at.strftime("%Y-%m-%d %H:%M:%S")
-            
             body = email_templates.get_tat_exceeded_template(
                 ticket_id=ticket_id,
                 title=ticket_title,
@@ -981,16 +851,14 @@ class EmailService:
                 tat_hours=tat_hours,
                 recipient_email=email
             )
-            
             await self.send_email(
                 subject=subject,
                 recipients=[email],
                 body=body
             )
-            logger.info(f"Sent delayed ticket notification for ticket {ticket_id} to {email}")
         except Exception as e:
             logger.error(f"Failed to send email notification for ticket {ticket_id}: {str(e)}")
             raise
 
-# Create a singleton instance of the email service
+
 email_service = EmailService()

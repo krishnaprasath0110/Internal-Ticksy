@@ -21,7 +21,6 @@ const CategoriesPage = () => {
 
   useEffect(() => {
     fetchDepartments();
-    fetchAgents();
     fetchCategories();
   }, []);
 
@@ -31,7 +30,7 @@ const CategoriesPage = () => {
 
   useEffect(() => {
     filterCategories();
-  }, [categories, searchQuery, selectedAgent]);
+  }, [categories, searchQuery]);
 
   const fetchDepartments = async () => {
     try {
@@ -337,7 +336,11 @@ const CategoriesPage = () => {
                     <div className="text-sm text-gray-500">{category.description}</div>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm text-gray-500">{category.tat_minutes} hours</div>
+                    <div className="text-sm text-gray-500">
+                      {category.tat_minutes >= 60
+                        ? `${category.tat_minutes} mins (${Number((category.tat_minutes / 60).toFixed(1))}h)`
+                        : `${category.tat_minutes} mins`}
+                    </div>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
                     <div className="text-sm text-gray-500">

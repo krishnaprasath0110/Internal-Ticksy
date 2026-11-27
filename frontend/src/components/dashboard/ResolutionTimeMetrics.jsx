@@ -122,6 +122,30 @@ const ResolutionTimeMetrics = ({ programId = '', batchId = '' }) => {
 
   if (!openMetrics) return null;
 
+  const thresholds = openMetrics?.thresholds || {};
+  const lowMax = thresholds.low_max ?? 12;
+  const medMax = thresholds.medium_max ?? 20;
+  const highMax = thresholds.high_max ?? 24;
+
+  const dynamicFrtBuckets = [
+    {
+      ...FRT_BUCKETS[0],
+      description: `0–${lowMax} hours without first response`,
+    },
+    {
+      ...FRT_BUCKETS[1],
+      description: `${lowMax}–${medMax} hours without first response`,
+    },
+    {
+      ...FRT_BUCKETS[2],
+      description: `${medMax}–${highMax} hours without first response`,
+    },
+    {
+      ...FRT_BUCKETS[3],
+      description: `More than ${highMax} hours without first response`,
+    },
+  ];
+
   return (
     <Fade in>
       <Card
@@ -173,7 +197,7 @@ const ResolutionTimeMetrics = ({ programId = '', batchId = '' }) => {
             First Response Time (FRT)
           </Typography>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' }, gap: 1.5 }}>
-            {FRT_BUCKETS.map((bucket) => {
+            {dynamicFrtBuckets.map((bucket) => {
               const count = openMetrics[bucket.key] || 0;
               const pct = frtPercentage(count);
               return (

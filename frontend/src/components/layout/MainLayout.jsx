@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { isAdmin as checkAdmin } from '../../utils/roles';
 import Navbar from './Navbar';
 import Sidebar from './Sidebar';
 
 const MainLayout = ({ children }) => {
   const { user, loading } = useAuth();
   const { isDark } = useTheme();
-  const isAdmin = user?.role?.name === 'admin';
+  const isAdmin = checkAdmin(user);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   if (loading) {

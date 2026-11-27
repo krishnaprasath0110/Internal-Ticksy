@@ -9,8 +9,9 @@ import { getStatus } from '../../services/status';
 import { toast } from 'react-toastify';
 import { getCategories } from '../../services/category';
 import { getDepartments } from '../../services/department';
-import { getDispositions, getIssueTypes } from '../../services/issueType';
-import { ROLES } from '../../utils/roles';
+import { getTeams } from '../../services/team';
+import { userService } from '../../services/user';
+import { ROLES, isAdmin, isWatcher, isGeneralManager, isDepartmentManager, canReassignCrossDept, isGlobalViewer, isInitialAgent } from '../../utils/roles';
 
 const AttachmentList = ({ attachments, isDark }) => {
   // Handle both string and array inputs, ensure we have a clean array of URLs
@@ -123,16 +124,23 @@ const TicketView = () => {
   const [showAgentAssignConfirm, setShowAgentAssignConfirm] = useState(false);
   const [assigningAgent, setAssigningAgent] = useState(false);
 
-  // New state for the combined reassignment flow
+  // Enterprise Routing & Escalation state (Two-mode: Agent vs Department Queue)
+  const [teams, setTeams] = useState([]);
+  const [routingMode, setRoutingMode] = useState('agent'); // 'agent' | 'queue'
   const [reassignState, setReassignState] = useState({
     departmentId: '',
-    categoryId: '',
+    teamId: '',
     agentId: '',
   });
   const [showReassignConfirm, setShowReassignConfirm] = useState(false);
   const [reassignmentComment, setReassignmentComment] = useState('');
-  
-  // Priority state
+  const [reassignmentError, setReassignmentError] = useState('');
+  const [reopenOnReassign, setReopenOnReassign] = useState(true);
+  const [resolveNote, setResolveNote] = useState('');
+  const [resolvingDirectly, setResolvingDirectly] = useState(false);
+  const [activityLogs, setActivityLogs] = useState([]);
+  const [reopeningTicket, setReopeningTicket] = useState(false);
+
   const [updatingPriority, setUpdatingPriority] = useState(false);
   const [issueTypes, setIssueTypes] = useState([]);
   const [dispositions, setDispositions] = useState([]);
@@ -140,14 +148,48 @@ const TicketView = () => {
   const [selectedDispositionId, setSelectedDispositionId] = useState('');
   const [updatingIssueClassification, setUpdatingIssueClassification] = useState(false);
 
-  // Check if user is authorized to reassign tickets
-  const canReassignTickets = user && (
-    user.role.name === ROLES.AGENT ||
-    user.role.name === ROLES.ADMIN ||
-    user.role.name === ROLES.DEPARTMENT_MANAGER ||
-    user.role.name === ROLES.DEPARTMENT_SUPERVISOR
+  const watcherUser = isWatcher(user);
+  const gmUser = isGeneralManager(user);
+  const deptManagerUser = isDepartmentManager(user);
+  const adminUser = isAdmin(user);
+  const isResolverRole = Boolean(
+    user && !watcherUser && [ROLES.AGENT, ROLES.DEPARTMENT_MANAGER, ROLES.GENERAL_MANAGER, ROLES.ADMIN].includes(user.role?.name)
   );
-  const canClassifyTicket = user?.role?.name !== ROLES.CANDIDATE;
+  const isStage1InitialForUser = Boolean(
+    !watcherUser && ticket?.routing_stage === 'initial_triage' && isInitialAgent(user)
+  );
+  const isDeptResolverOrAdmin = Boolean(
+    !watcherUser &&
+      !gmUser &&
+      (adminUser ||
+        isStage1InitialForUser ||
+        (user?.role?.name &&
+          ['agent', 'department-manager'].includes(user.role.name) &&
+          ((user.department_id && ticket?.department_id === user.department_id) ||
+            ticket?.assigned_to?.id === user.id)))
+  );
+  const canReassignCrossDeptFlag = Boolean(!watcherUser && (canReassignCrossDept(user) || isStage1InitialForUser));
+  const canReassignTickets = Boolean(
+    !watcherUser &&
+      (canReassignCrossDept(user) ||
+        isStage1InitialForUser ||
+        (deptManagerUser && user?.department_id && ticket?.department_id === user.department_id))
+  );
+  const canUpdateStatus = isDeptResolverOrAdmin;
+
+  const visibleDepartments = canReassignCrossDeptFlag
+    ? departments
+    : departments.filter((d) => d.id === user?.department_id);
+
+  const visibleAgents = availableAgents.filter((agent) => {
+    if (!agent?.is_active) return false;
+    if (agent?.role?.name !== ROLES.AGENT) return false;
+    if (reassignState.departmentId && String(agent.department_id) !== String(reassignState.departmentId)) {
+      return false;
+    }
+    return true;
+  });
+  const canClassifyTicket = canUpdateStatus;
 
   // Constants for file limits
   const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB in bytes
@@ -156,10 +198,11 @@ const TicketView = () => {
   const statusColors = {
     'Open': 'bg-green-100 text-green-800',
     'In Progress': 'bg-blue-100 text-blue-800',
+    'Resolved': 'bg-teal-100 text-teal-800',
     'Closed': 'bg-gray-100 text-gray-800',
     'Delayed': 'bg-red-100 text-red-800'
   };
-  const allowedStatusNames = ['open', 'in-progress', 'closed'];
+  const allowedStatusNames = ['open', 'in-progress', 'resolved', 'closed'];
   const visibleStatuses = statuses.filter(status => allowedStatusNames.includes(status.name?.toLowerCase()));
   const requiresClassificationBeforeClose = canClassifyTicket;
 
@@ -182,6 +225,12 @@ const TicketView = () => {
         ]);
         setTicket(ticketData);
         setThreads(threadsData);
+        try {
+          const logs = await ticketService.getTicketActivity(id);
+          setActivityLogs(Array.isArray(logs) ? logs : []);
+        } catch (logErr) {
+          console.warn('Activity logs unavailable:', logErr);
+        }
       } catch (err) {
         setError('Failed to load ticket data');
       } finally {
@@ -234,74 +283,23 @@ const TicketView = () => {
     fetchStatuses();
   }, []);
 
-  useEffect(() => {
-    if (!canClassifyTicket) return;
-
-    const fetchIssueTypeData = async () => {
-      try {
-        const data = await getIssueTypes();
-        setIssueTypes(data || []);
-      } catch (error) {
-        console.error('Error fetching issue types:', error);
-        toast.error('Failed to load issue types');
-      }
-    };
-
-    fetchIssueTypeData();
-  }, [canClassifyTicket]);
+  // Issue types / dispositions disabled in internal helpdesk mode
 
   useEffect(() => {
-    if (!ticket) return;
-    setSelectedIssueTypeId(ticket.issue_type?.id || '');
-    setSelectedDispositionId(ticket.disposition?.id || '');
-  }, [ticket]);
-
-  useEffect(() => {
-    if (!selectedIssueTypeId || !canClassifyTicket) {
-      setDispositions([]);
-      return;
-    }
-
-    const fetchDispositionData = async () => {
-      try {
-        const data = await getDispositions(selectedIssueTypeId);
-        setDispositions(data || []);
-      } catch (error) {
-        console.error('Error fetching dispositions:', error);
-        toast.error('Failed to load dispositions');
-      }
-    };
-
-    fetchDispositionData();
-  }, [selectedIssueTypeId, canClassifyTicket]);
-
-  useEffect(() => {
-    if (ticket?.category?.department_id && departments.length > 0 && categories.length > 0) {
-      setSelectedDepartment(ticket.category.department_id);
-      // Only set the category if it exists in the filtered categories
-      const departmentCategories = categories.filter(
-        cat => cat.department_id === ticket.category.department_id
-      );
-      const currentCategory = departmentCategories.find(cat => cat.id === ticket.category.id);
-      if (currentCategory) {
-        setSelectedCategory(ticket.category.id);
-        // Also update filtered categories for the current department
-        setFilteredCategories(departmentCategories);
-      }
-      
-      // Initialize reassignState with current ticket's department and category
+    if (ticket && departments.length > 0) {
+      const targetDept = ticket.department_id || (canReassignCrossDeptFlag ? '' : user?.department_id || '');
+      setSelectedDepartment(targetDept);
       setReassignState({
-        departmentId: ticket.category.department_id,
-        categoryId: ticket.category.id,
-        agentId: '', // Keep agent empty for selection
+        departmentId: targetDept,
+        teamId: ticket.team_id || '',
+        agentId: ticket.assigned_to?.id || '',
       });
-      
-      // Fetch agents for the current category
-      if (canReassignTickets && ticket.category.id) {
-        fetchAvailableAgents(ticket.category.id);
+      setRoutingMode(ticket.assigned_to?.id ? 'agent' : 'queue');
+      if (targetDept && canReassignTickets) {
+        fetchDepartmentRoutingOptions(targetDept);
       }
     }
-  }, [ticket, departments, categories]);
+  }, [ticket, departments]);
 
   useEffect(() => {
     if (selectedDepartment && categories.length > 0) {
@@ -395,104 +393,150 @@ const TicketView = () => {
     setThreadAttachments(updatedAttachments);
   };
 
+  const fetchDepartmentRoutingOptions = async (departmentId) => {
+    if (!departmentId) {
+      setAvailableAgents([]);
+      setTeams([]);
+      return;
+    }
+    try {
+      const [deptUsers, deptTeams] = await Promise.all([
+        userService.getUsers({ department_id: Number(departmentId), for_routing: true }),
+        getTeams(Number(departmentId), false),
+      ]);
+      const operational = (deptUsers || []).filter((u) => u.is_active && u.role?.name !== ROLES.WATCHER);
+      setAvailableAgents(operational);
+      setTeams(Array.isArray(deptTeams) ? deptTeams : []);
+    } catch (error) {
+      console.error('Error fetching routing options:', error);
+    }
+  };
+
   const handleDepartmentSelect = (departmentId) => {
     setSelectedDepartment(departmentId);
     handleReassignmentChange('departmentId', departmentId);
   };
 
   const handleCategorySelect = async (categoryId) => {
-    const category = categories.find(c => c.id === categoryId);
-    if (!category) return;
-    
-    setSelectedCategory(categoryId);
-    handleReassignmentChange('categoryId', categoryId);
+    handleReassignmentChange('teamId', categoryId);
   };
 
   const handleAgentSelect = (agentId) => {
-    const agent = availableAgents.find(a => a.id === agentId);
-    setSelectedAgent(agent);
+    const agent = availableAgents.find(a => String(a.id) === String(agentId));
+    setSelectedAgent(agent || null);
     handleReassignmentChange('agentId', agentId);
   };
 
   const handleReassignmentChange = (field, value) => {
     const newState = { ...reassignState, [field]: value };
-
-    // Reset dependent fields if a parent changes
     if (field === 'departmentId') {
-      newState.categoryId = '';
-      newState.agentId = '';
-      setSelectedCategory(null);
-      setSelectedAgent(null);
-      // Update filtered categories when department changes
-      if (value && categories.length > 0) {
-        const departmentCategories = categories.filter(
-          category => category.department_id === parseInt(value, 10)
-        );
-        setFilteredCategories(departmentCategories);
-      } else {
-        setFilteredCategories([]);
-      }
-      setAvailableAgents([]);
-    }
-    if (field === 'categoryId') {
+      newState.teamId = '';
       newState.agentId = '';
       setSelectedAgent(null);
-      setAvailableAgents([]);
       if (value) {
-        fetchAvailableAgents(value); // Fetch agents for the new category
+        fetchDepartmentRoutingOptions(value);
+      } else {
+        setAvailableAgents([]);
+        setTeams([]);
       }
     }
-
     setReassignState(newState);
   };
 
-  // Check if all fields are selected to enable the button
-  const isReassignButtonEnabled = reassignState.departmentId && reassignState.categoryId && reassignState.agentId;
+  const isReassignButtonEnabled = Boolean(
+    reassignState.departmentId &&
+      (routingMode === 'queue' || (routingMode === 'agent' && reassignState.agentId))
+  );
 
-  // Unified confirmation for the entire reassignment
+  const handleResolveDirectly = async () => {
+    try {
+      setResolvingDirectly(true);
+      const updatedTicket = await ticketService.resolveTicket(id, resolveNote);
+      setTicket(updatedTicket);
+      await fetchThreads();
+      try {
+        const logs = await ticketService.getTicketActivity(id);
+        setActivityLogs(Array.isArray(logs) ? logs : []);
+      } catch (_) {}
+      setResolveNote('');
+      toast.success('Ticket resolved directly!');
+    } catch (err) {
+      toast.error(err?.detail || 'Failed to resolve ticket');
+    } finally {
+      setResolvingDirectly(false);
+    }
+  };
+
   const handleReassignConfirm = async () => {
-    if (!isReassignButtonEnabled) return;
-    
-    // Check if reassignment comment is provided
-    if (!reassignmentComment.trim()) {
-      toast.error('Please provide a reason for reassigning the ticket');
+    if (!reassignState.departmentId) {
+      setReassignmentError('Department selection is mandatory.');
+      toast.error('Please select a target department');
+      return;
+    }
+    if (routingMode === 'agent' && !reassignState.agentId) {
+      setReassignmentError('Please select a target agent or switch to Department Queue mode.');
+      toast.error('Please select a target agent');
       return;
     }
 
     try {
+      setReassignmentError('');
       setReassigning(true);
-      // 1. Reassign category
-      await ticketService.reassignTicket(id, reassignState.categoryId);
-      // 2. Assign agent
-      await ticketService.assignTicketToAgent(id, reassignState.agentId);
-      
-      // 3. Post reassignment comment as a thread
-      const formData = new FormData();
-      formData.append('message', `Ticket reassigned: ${reassignmentComment}`);
-      await createThread(id, formData);
+      const shouldReopen = Boolean(reopenOnReassign && (isTicketClosed || ticket?.is_archived));
+      const updatedTicket = await ticketService.routeTicket(id, {
+        department_id: parseInt(reassignState.departmentId, 10),
+        agent_id: routingMode === 'agent' && reassignState.agentId ? parseInt(reassignState.agentId, 10) : null,
+        team_id: reassignState.teamId ? parseInt(reassignState.teamId, 10) : null,
+        reason: reassignmentComment.trim() || null,
+        reopen: shouldReopen,
+      });
 
-      toast.success('Ticket successfully reassigned!');
-      setReassignmentComment(''); // Clear the comment
-      window.location.reload(); // Refresh to see all changes
+      setTicket(updatedTicket);
+      await fetchThreads();
+      try {
+        const logs = await ticketService.getTicketActivity(id);
+        setActivityLogs(Array.isArray(logs) ? logs : []);
+      } catch (_) {}
+
+      toast.success(
+        routingMode === 'agent'
+          ? 'Ticket routed and assigned to agent!'
+          : 'Ticket routed to Department Queue!'
+      );
+      setReassignmentComment('');
+      setShowReassignConfirm(false);
     } catch (error) {
-      console.error('Error during full reassignment:', error);
-      toast.error('Failed to reassign ticket.');
+      console.error('Error routing ticket:', error);
+      const errMsg = error?.detail || error?.message || 'Failed to route ticket.';
+      setReassignmentError(errMsg);
+      toast.error(errMsg);
     } finally {
       setReassigning(false);
-      setShowReassignConfirm(false);
+    }
+  };
+
+  const handleReopenTicket = async () => {
+    try {
+      setReopeningTicket(true);
+      const updated = await ticketService.reopenTicket(id);
+      setTicket(updated);
+      await fetchThreads();
+      try {
+        const logs = await ticketService.getTicketActivity(id);
+        setActivityLogs(Array.isArray(logs) ? logs : []);
+      } catch (_) {}
+      toast.success('Ticket reopened and restored to active queue');
+    } catch (error) {
+      console.error('Error reopening ticket:', error);
+      toast.error(error?.detail || 'Failed to reopen ticket');
+    } finally {
+      setReopeningTicket(false);
     }
   };
 
   const handleStatusChange = (statusId) => {
     const status = statuses.find(s => s.id === statusId);
     if (!status) return;
-
-    if (requiresClassificationBeforeClose && status.name.toLowerCase() === 'closed' && (!ticket?.issue_type || !ticket?.disposition)) {
-      const message = 'Please select issue type and disposition before closing ticket';
-      setStatusError(message);
-      toast.error(message);
-      return;
-    }
 
     setStatusError(null);
     
@@ -507,14 +551,6 @@ const TicketView = () => {
 
   const confirmStatusChange = async () => {
     if (!pendingStatusChange) return;
-    
-    // Check if closing reason is required for closed status
-    if (requiresClassificationBeforeClose && pendingStatusChange.name.toLowerCase() === 'closed' && (!ticket?.issue_type || !ticket?.disposition)) {
-      const message = 'Please select issue type and disposition before closing ticket';
-      setStatusError(message);
-      toast.error(message);
-      return;
-    }
 
     if (pendingStatusChange.name.toLowerCase() === 'closed' && !closingReason.trim()) {
       toast.error('Please provide a reason for closing the ticket');
@@ -556,13 +592,6 @@ const TicketView = () => {
   };
 
   const handleCloseTicket = async () => {
-    if (requiresClassificationBeforeClose && (!ticket?.issue_type || !ticket?.disposition)) {
-      const message = 'Please select issue type and disposition before closing ticket';
-      setStatusError(message);
-      toast.error(message);
-      return;
-    }
-
     // Check if closing reason is provided
     if (!closingReason.trim()) {
       toast.error('Please provide a reason for closing the ticket');
@@ -693,7 +722,7 @@ const TicketView = () => {
     }
   };
 
-  const isTicketClosed = ticket?.status?.description === 'Closed';
+  const isTicketClosed = ['closed', 'resolved'].includes(ticket?.status?.name?.toLowerCase() || '');
 
   if (loading) {
     return (
@@ -791,10 +820,17 @@ const TicketView = () => {
   );
 
   const renderReplyForm = () => {
-    // Check if ticket is closed and user is a candidate
-    const isTicketClosedForCandidate = isTicketClosed && user?.role?.name === ROLES.CANDIDATE;
+    if (watcherUser) {
+      return (
+        <div className="mt-6 p-4 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-600">
+          Watcher Mode (Read-Only): You can monitor all ticket conversations and routing history, but cannot post replies or modify tickets.
+        </div>
+      );
+    }
+
+    const isTicketClosedForRequester = isTicketClosed && !canUpdateStatus;
     
-    if (isTicketClosedForCandidate) {
+    if (isTicketClosedForRequester) {
       return (
         <div className={`mt-6 p-4 rounded-lg border-2 border-dashed ${
           isDark 
@@ -868,42 +904,45 @@ const TicketView = () => {
           <div className="px-4 py-5 sm:px-6">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className={`text-lg leading-6 font-medium ${isDark ? 'text-gray-100' : 'text-gray-900'}`}>
-                  Ticket #{ticket?.id} - {ticket?.title}
+                <h3 className={`text-lg leading-6 font-medium ${isDark ? 'text-gray-100' : 'text-gray-900'} flex items-center gap-2 flex-wrap`}>
+                  <span>Ticket #{ticket?.id} - {ticket?.title}</span>
+                  <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    ticket?.routing_stage === 'initial_triage'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-indigo-100 text-indigo-800'
+                  }`}>
+                    {ticket?.routing_stage === 'initial_triage'
+                      ? 'Stage 1: Initial Triage'
+                      : ticket?.department?.name || 'Routed'}
+                  </span>
+                  {ticket?.team_name && (
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-800 border border-purple-200">
+                      Course: {ticket.team_name}
+                    </span>
+                  )}
+                  {ticket?.is_archived && (
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                      Archived Record
+                    </span>
+                  )}
                 </h3>
                 <p className={`mt-1 max-w-2xl text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                  Created by {ticket?.created_by?.name} on {new Date(ticket?.created_at).toLocaleDateString()}
+                  From: {ticket?.sender_name || ticket?.created_by?.name || ticket?.sender_email || 'Email Sender'}
+                  {(ticket?.sender_email || ticket?.created_by?.email) ? ` <${ticket?.sender_email || ticket?.created_by?.email}>` : ''} on{' '}
+                  {new Date(ticket?.created_at).toLocaleDateString()}
                 </p>
-                {ticket?.created_by?.batch_info && (
-                  <p className={`mt-1 max-w-2xl text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                    <span
-                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800 mr-2"
-                          title={ticket?.created_by?.email}
-                        >
-                          Email - {ticket?.created_by?.email}
-                        </span>
-                    <span
-                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800 mr-1"
-                          title={ticket?.created_by?.batch_info?.university_name}
-                        >
-                          University - {ticket?.created_by?.batch_info?.university_name}
-                        </span>
-                    <span
-                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800 mr-1 my-1"
-                          title={ticket?.created_by?.batch_info?.program_name}
-                        >
-                          Program - {ticket?.created_by?.batch_info?.program_name}
-                        </span>
-                    <span
-                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800"
-                          title={ticket?.created_by?.batch_info?.batch_name}
-                        >
-                          Batch - {ticket?.created_by?.batch_info?.batch_name}
-                        </span>
-                  </p>
-                )}
               </div>
               <div className="flex space-x-2">
+                {canUpdateStatus && (isTicketClosed || ticket?.is_archived) && (
+                  <button
+                    type="button"
+                    onClick={handleReopenTicket}
+                    disabled={reopeningTicket}
+                    className="inline-flex items-center px-3 py-1 border border-indigo-600 shadow-sm text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {reopeningTicket ? 'Restoring...' : 'Reopen & Restore'}
+                  </button>
+                )}
                 <button
                   onClick={() => navigate(`/tickets${location.search}`)}
                   className={`inline-flex items-center px-3 py-1 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500`
@@ -927,12 +966,39 @@ const TicketView = () => {
                 <div className={`${isDark ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'} rounded-lg border p-6`}>
                   <h4 className={`text-lg font-medium ${isDark ? 'text-gray-100' : 'text-gray-900'} mb-6`}>Posts</h4>
                   <div className="space-y-6">
+                    {/* Posts & Audit Log */}
                     {threads.map(thread => (
                       <ThreadItem key={thread.id} thread={thread} isDark={isDark} />
                     ))}
                     {renderReplyForm()}
                   </div>
                 </div>
+
+                {isResolverRole && activityLogs.length > 0 && (
+                  <div className={`${isDark ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'} rounded-lg border p-6`}>
+                    <h4 className={`text-sm font-semibold uppercase tracking-wide ${isDark ? 'text-gray-300' : 'text-gray-600'} mb-4`}>
+                      Audit &amp; Activity History
+                    </h4>
+                    <div className="space-y-2.5 text-xs">
+                      {activityLogs.map((log) => (
+                        <div key={log.id} className="flex items-start justify-between gap-4 border-b border-gray-100 pb-2">
+                          <div>
+                            <span className="font-semibold text-gray-800">{log.action}</span>
+                            <span className="text-gray-500 ml-2">by {log.user_name || 'System'}</span>
+                            {(log.old_value || log.new_value) && (
+                              <span className="text-gray-500 ml-2">
+                                ({log.old_value || '—'} → {log.new_value || '—'})
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-gray-400 whitespace-nowrap">
+                            {log.created_at ? new Date(log.created_at).toLocaleString() : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Sidebar */}
@@ -940,91 +1006,16 @@ const TicketView = () => {
                 <div className={`${isDark ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'} rounded-lg border p-6 space-y-6`}>
                   <div>
                     {/* <label className="text-sm font-medium text-gray-500">Status</label> */}
-                    {/* Conditionally render Select or Text based on the user role */}
-                    {user?.role?.name === ROLES.CANDIDATE ? (
+                    {/* Show read-only status to requesters; only Admin / target dept resolvers can update status */}
+                    {!canUpdateStatus ? (
                       <div className="flex items-center">
                         <span className={`px-3 py-1 rounded-full text-sm font-medium ${
                           isTicketClosed 
                             ? 'bg-gray-100 text-gray-800' 
-                            : statusColors[ticket?.status?.description]
+                            : statusColors[ticket?.status?.description] || 'bg-gray-100 text-gray-800'
                         }`}>
-                          {/* {isTicketClosed ? 'Closed' : 'Open'} */}
                           {ticket?.status?.description}
                         </span>
-                        {!isTicketClosed && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setShowCloseConfirmation(true)}
-                              className="ml-3 inline-flex items-center px-3 py-1 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-                            >
-                              Close Ticket
-                            </button>
-                            {/* Confirmation Dialog */}
-                            {showCloseConfirmation && (
-                              <div className="fixed z-10 inset-0 overflow-y-auto">
-                                <div className="flex items-center justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
-                                  <div className="fixed inset-0 transition-opacity" aria-hidden="true">
-                                    <div className="absolute inset-0 bg-gray-500 opacity-75"></div>
-                                  </div>
-                                  <span className="hidden sm:inline-block sm:align-middle sm:h-screen" aria-hidden="true">&#8203;</span>
-                                  <div className="inline-block align-bottom bg-white rounded-lg px-4 pt-5 pb-4 text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-lg sm:w-full sm:p-6">
-                                    <div>
-                                      <div className="mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-red-100">
-                                        <svg className="h-6 w-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                                        </svg>
-                                      </div>
-                                      <div className="mt-3 text-center sm:mt-5">
-                                        <h3 className="text-lg font-medium text-gray-900">
-                                          Close Ticket
-                                        </h3>
-                                        <div className="mt-2">
-                                          <p className="text-sm text-gray-500 mb-4">
-                                            Are you sure you want to close this ticket? This action cannot be undone.
-                                          </p>
-                                          <div className="mb-4">
-                                            <label htmlFor="closeTicketReason" className="block text-sm font-medium text-gray-700 mb-1 text-left">
-                                              Reason for closing ticket <span className="text-red-500">*</span>
-                                            </label>
-                                            <textarea
-                                              id="closeTicketReason"
-                                              value={closingReason}
-                                              onChange={(e) => setClosingReason(e.target.value)}
-                                              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-                                              rows="3"
-                                              placeholder="Please provide a reason for closing this ticket"
-                                              required
-                                            />
-                                          </div>
-                                        </div>
-                                      </div>
-                                    </div>
-                                    <div className="mt-5 sm:mt-6 sm:grid sm:grid-cols-2 sm:gap-3 sm:grid-flow-row-dense">
-                                      <button
-                                        type="button"
-                                        className="w-full inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-base font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-                                        onClick={() => {
-                                          setShowCloseConfirmation(false);
-                                          setClosingReason('');
-                                        }}
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-blue-500 text-base font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-                                        onClick={handleCloseTicket}
-                                      >
-                                        Close Ticket
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-                          </>
-                        )}
                       </div>
                     ) : (
                       <FormControl fullWidth size="small" className="mt-1">
@@ -1110,9 +1101,9 @@ const TicketView = () => {
                     )}
                   </div>
 
-                  {/* Priority Selector - Internal Users Only */}
+                  {/* Priority Selector - Target Department Resolvers & Admin */}
                   
-                  {user?.role?.name !== ROLES.CANDIDATE && (
+                  {canUpdateStatus && (
                     <div>
                       <label className={`text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-500'} mb-2 block uppercase`}>
                         Priority
@@ -1140,7 +1131,6 @@ const TicketView = () => {
                               } disabled:opacity-50 disabled:cursor-not-allowed hover:opacity-80`}
                               style={{
                                 borderColor: color.border,
-                                color: color.text,
                                 backgroundColor: isSelected ? color.text : 'transparent',
                                 color: isSelected ? 'white' : color.text,
                                 opacity: isSelected ? 1 : 0.7
@@ -1159,159 +1149,158 @@ const TicketView = () => {
                     </div>
                   )}
 
-                  {canClassifyTicket && (
-                    <div className="space-y-3 border-t border-gray-500 pt-3">
-                      <label className={`text-xs font-medium text-[#4f46e5] mb-2 block uppercase`}>
-                        Issue Type & Disposition
+                  {/* Stage 1 Option A: Resolve Directly & Stage 1/2/3 Two-Mode Routing Panel */}
+                  {ticket?.routing_stage === 'initial_triage' && !isTicketClosed && canUpdateStatus && (
+                    <div className="border-t border-gray-200 pt-3 space-y-2 bg-emerald-50 p-3 rounded-lg border">
+                      <label className="text-xs font-semibold text-emerald-800 uppercase block">
+                        Option A: Resolve Directly (Stage 1)
                       </label>
-                      <FormControl fullWidth size="small">
-                        <label id="issue-type-label" className="text-xs font-medium text-gray-500">Issue Type</label>
-                        <Select
-                          labelId="issue-type-label"
-                          value={selectedIssueTypeId || ''}
-                          onChange={(e) => handleIssueTypeChange(e.target.value)}
-                          disabled={updatingIssueClassification}
-                          className="mt-1"
-                          sx={{ fontSize: '0.75rem' }}
-                          displayEmpty
-                        >
-                          <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
-                            <em>Select issue type</em>
-                          </MenuItem>
-                          {issueTypes.map((issueType) => (
-                            <MenuItem key={issueType.id} value={issueType.id} sx={{ fontSize: '0.75rem' }}>
-                              {issueType.name}
-                            </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
-
-                      <FormControl fullWidth size="small">
-                        <label id="disposition-label" className="text-xs font-medium text-gray-500">Disposition</label>
-                        <Select
-                          labelId="disposition-label"
-                          value={selectedDispositionId || ''}
-                          onChange={(e) => handleDispositionChange(e.target.value)}
-                          disabled={updatingIssueClassification || !selectedIssueTypeId}
-                          className="mt-1"
-                          sx={{ fontSize: '0.75rem' }}
-                          displayEmpty
-                        >
-                          <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
-                            <em>{selectedIssueTypeId ? 'Select disposition' : 'Select issue type first'}</em>
-                          </MenuItem>
-                          {dispositions.map((disposition) => (
-                            <MenuItem key={disposition.id} value={disposition.id} sx={{ fontSize: '0.75rem' }}>
-                              {disposition.name}
-                            </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
-                      {updatingIssueClassification && (
-                        <p className="text-xs text-gray-500">Saving classification...</p>
-                      )}
+                      <input
+                        type="text"
+                        value={resolveNote}
+                        onChange={(e) => setResolveNote(e.target.value)}
+                        placeholder="Optional resolution summary..."
+                        className="w-full px-2.5 py-1.5 border border-emerald-200 rounded text-xs bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleResolveDirectly}
+                        disabled={resolvingDirectly}
+                        className="w-full px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        {resolvingDirectly ? 'Resolving...' : 'Resolve Ticket Directly'}
+                      </button>
                     </div>
                   )}
 
-                  { canReassignTickets ? (
-                    <div className="flex flex-col gap-3 border-t border-gray-500 pt-3">
-                      <label className={`text-xs font-medium text-[#4f46e5] mb-2 block uppercase `}>Reassign Ticket</label>
+                  {canReassignTickets ? (
+                    <div className="flex flex-col gap-3 border-t border-gray-300 pt-3">
+                      <label className="text-xs font-semibold text-[#4f46e5] block uppercase">
+                        {ticket?.routing_stage === 'initial_triage'
+                          ? 'Option B: Escalate / Route Ticket'
+                          : 'Route / Reassign Ticket'}
+                      </label>
+
+                      {/* Mode Selector: Option 1 (Agent) vs Option 2 (Department Unassigned Queue) */}
+                      <div className="flex flex-col gap-1.5 text-xs bg-gray-50 p-2.5 rounded border border-gray-200">
+                        <label className="inline-flex items-center cursor-pointer font-medium text-gray-800">
+                          <input
+                            type="radio"
+                            name="routingMode"
+                            checked={routingMode === 'agent'}
+                            onChange={() => setRoutingMode('agent')}
+                            className="mr-2"
+                          />
+                          Option 1: Assign to Specific Agent
+                        </label>
+                        <label className="inline-flex items-center cursor-pointer font-medium text-gray-800">
+                          <input
+                            type="radio"
+                            name="routingMode"
+                            checked={routingMode === 'queue'}
+                            onChange={() => {
+                              setRoutingMode('queue');
+                              handleAgentSelect('');
+                            }}
+                            className="mr-2"
+                          />
+                          Option 2: Assign to Department Queue (Unassigned)
+                        </label>
+                      </div>
+
                       <FormControl fullWidth size="small" className="mt-1">
-                        <label id="department-label" className="text-xs font-medium text-gray-500">Department</label>
+                        <label id="department-label" className="text-xs font-medium text-gray-500">
+                          Target Department <span className="text-red-500">*</span>
+                          {!canReassignCrossDeptFlag && <span className="text-[10px] text-gray-400"> (Locked to your dept)</span>}
+                        </label>
                         <Select
                           labelId="department-label"
                           value={reassignState.departmentId || ''}
                           onChange={(e) => handleDepartmentSelect(e.target.value)}
-                          disabled={reassigning}
+                          disabled={reassigning || !canReassignCrossDeptFlag}
                           className="mt-1"
                           sx={{ fontSize: '0.75rem' }}
                         >
                           <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
-                            <em>Select a department</em>
+                            <em>Select target department</em>
                           </MenuItem>
-                          {departments.map((department) => (
+                          {visibleDepartments.map((department) => (
                             <MenuItem
                               key={department.id}
                               value={department.id}
-                              className="flex items-center gap-2 text-xs"
                               sx={{ fontSize: '0.75rem' }}
                             >
-                              <span className="flex-grow">{department.name}</span>
+                              {department.name}
                             </MenuItem>
                           ))}
                         </Select>
                       </FormControl>
-                      
-                      <FormControl fullWidth size="small" className="mt-1">
-                        <label id="category-label" className="text-xs font-medium text-gray-500">Category</label>
-                        <Select
-                          labelId="category-label"
-                          value={reassignState.categoryId || ''}
-                          onChange={(e) => handleCategorySelect(e.target.value)}
-                          disabled={reassigning || !reassignState.departmentId}
-                          className="mt-1"
-                          sx={{ fontSize: '0.75rem' }}
-                        >
-                          <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
-                            <em>{reassignState.departmentId ? 'Select a category' : 'Please select a department first'}</em>
-                          </MenuItem>
-                          {filteredCategories.map((category) => (
-                            <MenuItem
-                              key={category.id}
-                              value={category.id}
-                              disabled={category.id === ticket?.category?.id}
-                              className="flex items-center gap-2 text-xs"
-                              sx={{ fontSize: '0.75rem' }}
-                            >
-                              <span className="flex-grow">{category.name}</span>
+
+                      {teams.length > 0 && (
+                        <FormControl fullWidth size="small" className="mt-1">
+                          <label className="text-xs font-medium text-gray-500">Course / Program (Optional)</label>
+                          <Select
+                            value={reassignState.teamId || ''}
+                            onChange={(e) => handleCategorySelect(e.target.value)}
+                            disabled={reassigning}
+                            className="mt-1"
+                            sx={{ fontSize: '0.75rem' }}
+                          >
+                            <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
+                              <em>All / Unspecified Course</em>
                             </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
-                      <FormControl fullWidth size="small" className="mt-1">
-                        <label id="agent-label" className="text-xs font-medium text-gray-500">Agent</label>
-                        <Select
-                          labelId="agent-label"
-                          value={reassignState.agentId || ''}
-                          onChange={(e) => handleAgentSelect(e.target.value)}
-                          disabled={reassigning || !reassignState.categoryId}
-                          className="mt-1"
-                          sx={{ fontSize: '0.75rem' }}
-                        >
-                          <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
-                            <em>{reassignState.categoryId ? 'Select an agent' : 'Please select a category first'}</em>
-                          </MenuItem>
-                          {availableAgents.map((agent) => (
-                            <MenuItem
-                              key={agent.id}
-                              value={agent.id}
-                              disabled={ticket?.assigned_to?.id === agent.id}
-                              className="flex items-center gap-2 text-xs"
-                              sx={{ fontSize: '0.75rem' }}
-                            >
-                              <span className="flex-grow">{agent.name}</span>
+                            {teams.map((t) => (
+                              <MenuItem key={t.id} value={t.id} sx={{ fontSize: '0.75rem' }}>
+                                {t.name}
+                              </MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                      )}
+
+                      {routingMode === 'agent' && (
+                        <FormControl fullWidth size="small" className="mt-1">
+                          <label id="agent-label" className="text-xs font-medium text-gray-500">
+                            Target Agent <span className="text-red-500">*</span>
+                          </label>
+                          <Select
+                            labelId="agent-label"
+                            value={reassignState.agentId || ''}
+                            onChange={(e) => handleAgentSelect(e.target.value)}
+                            disabled={reassigning || !reassignState.departmentId}
+                            className="mt-1"
+                            sx={{ fontSize: '0.75rem' }}
+                          >
+                            <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
+                              <em>{reassignState.departmentId ? 'Select an agent in department' : 'Select department first'}</em>
                             </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
+                            {visibleAgents.map((agent) => (
+                              <MenuItem
+                                key={agent.id}
+                                value={agent.id}
+                                sx={{ fontSize: '0.75rem' }}
+                              >
+                                {agent.name}{agent.team?.name ? ` (${agent.team.name})` : ''}
+                              </MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => setShowReassignConfirm(true)}
                         disabled={!isReassignButtonEnabled}
-                        className={`inline-flex items-center justify-center px-6 py-2 rounded-lg text-sm font-medium text-white text-center ${
-                          isDark 
-                            ? 'bg-blue-600 hover:bg-blue-700 focus:ring-blue-500' 
-                            : 'bg-indigo-600 hover:bg-indigo-700 focus:ring-indigo-500'
-                        } focus:outline-none focus:ring-2 focus:ring-offset-2 transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed`}
+                        className="inline-flex items-center justify-center px-4 py-2 rounded-lg text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        Reassign
+                        {routingMode === 'agent' ? 'Assign to Agent' : 'Route to Dept Queue'}
                       </button>
                     </div>
                   ) : (
                     <div>
-                      <label className="text-xs font-medium text-gray-500 mb-2 block uppercase">Category</label>
+                      <label className="text-xs font-medium text-gray-500 mb-2 block uppercase">Department</label>
                       <p className="mt-1 text-sm text-gray-900">
-                        {ticket?.category?.name || 'Unassigned'}
+                        {ticket?.department?.name || (ticket?.routing_stage === 'initial_triage' ? 'Initial Support Group' : 'Unassigned')}
                       </p>
                     </div>
                   )}
@@ -1320,33 +1309,54 @@ const TicketView = () => {
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
                       <div className="bg-white p-6 rounded-lg shadow-xl max-w-md w-full">
                         <h3 className="text-lg font-medium text-gray-900 mb-4">
-                          Confirm Reassignment
+                          Confirm Ticket Routing
                         </h3>
-                        <p className="text-gray-600 mb-4">
-                          Are you sure you want to reassign this ticket to <strong>{selectedAgent?.name}</strong>?
+                        <p className="text-gray-600 mb-4 text-sm">
+                          {routingMode === 'agent'
+                            ? <>Route ticket to <strong>{departments.find(d => String(d.id) === String(reassignState.departmentId))?.name}</strong> and assign to <strong>{selectedAgent?.name}</strong>?</>
+                            : <>Route ticket to <strong>{departments.find(d => String(d.id) === String(reassignState.departmentId))?.name}</strong> Department Unassigned Queue?</>
+                          }
                         </p>
                         <div className="mb-4">
                           <label htmlFor="reassignmentComment" className="block text-sm font-medium text-gray-700 mb-1">
-                            Reason for reassignment <span className="text-red-500">*</span>
+                            Routing Note (Optional)
                           </label>
                           <textarea
                             id="reassignmentComment"
                             value={reassignmentComment}
-                            onChange={(e) => setReassignmentComment(e.target.value)}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
+                            onChange={(e) => {
+                              setReassignmentComment(e.target.value);
+                              if (reassignmentError) setReassignmentError('');
+                            }}
+                            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-indigo-500"
                             rows="3"
-                            placeholder="Please provide a reason for reassigning this ticket"
+                            placeholder="Optional context or handoff instructions..."
                             disabled={reassigning}
                           />
+                          {reassignmentError && (
+                            <p className="mt-1 text-xs font-medium text-red-600">{reassignmentError}</p>
+                          )}
                         </div>
+                        {(isTicketClosed || ticket?.is_archived) && (
+                          <label className="flex items-center gap-2 mb-4 text-sm text-gray-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reopenOnReassign}
+                              onChange={(e) => setReopenOnReassign(e.target.checked)}
+                              className="h-4 w-4 text-indigo-600 rounded border-gray-300"
+                            />
+                            <span>Reopen &amp; restore ticket to active queue</span>
+                          </label>
+                        )}
                         <div className="flex justify-end space-x-3">
                           <button
                             type="button"
                             onClick={() => {
                               setShowReassignConfirm(false);
                               setReassignmentComment('');
+                              setReassignmentError('');
                             }}
-                            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
                             disabled={reassigning}
                           >
                             Cancel
@@ -1354,17 +1364,17 @@ const TicketView = () => {
                           <button
                             type="button"
                             onClick={handleReassignConfirm}
-                            className="px-4 py-2 text-sm font-medium text-white bg-blue-600 border border-transparent rounded-md shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50"
+                            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md shadow-sm hover:bg-indigo-700 disabled:opacity-50"
                             disabled={reassigning}
                           >
-                            {reassigning ? 'Reassigning...' : 'Confirm'}
+                            {reassigning ? 'Routing...' : 'Confirm'}
                           </button>
                         </div>
                       </div>
                     </div>
                   )}
 
-                  {user?.role?.name !== ROLES.CANDIDATE && (
+                  {isResolverRole && (
                   <div>
                     <label className="text-xs font-medium text-gray-500 mb-2 block uppercase">Assigned Agents</label>
                     <div className="mt-1 flex flex-wrap gap-1">
@@ -1396,7 +1406,7 @@ const TicketView = () => {
                   </div>
                   )}
 
-                  {user?.role?.name !== ROLES.CANDIDATE && (
+                  {isResolverRole && (
                   <div>
                     <label className="text-xs font-medium text-gray-500 mb-2 block uppercase">Created By</label>
                     <p className="mt-1 text-sm text-gray-900">
@@ -1408,7 +1418,7 @@ const TicketView = () => {
                   <div>
                     <label className="text-sm font-medium text-gray-500">Created At</label>
                     <p className="mt-1 text-sm text-gray-900">
-                    {ticket?.created_at && new Date(ticket.created_at + 'Z').toLocaleString('en-IN', {
+                    {ticket?.created_at && new Date(ticket.created_at).toLocaleString('en-IN', {
                       year: 'numeric',
                       month: 'short',
                       day: 'numeric',

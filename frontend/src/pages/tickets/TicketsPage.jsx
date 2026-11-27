@@ -7,7 +7,15 @@ import NewTicketForm from '../../components/tickets/NewTicketForm';
 import { ticketService } from '../../services/ticket';
 import { getRoles } from '../../services/role';
 import { userService } from '../../services/user';
-import { ROLES } from '../../utils/roles';
+import {
+  ROLES,
+  isGlobalViewer,
+  isDepartmentManager,
+  isAgent,
+  isInitialAgent,
+  isWatcher,
+  isGeneralManager,
+} from '../../utils/roles';
 
 const TicketsPage = () => {
   const { user } = useAuth();
@@ -41,12 +49,14 @@ const TicketsPage = () => {
   const [closureSlaFilter, setClosureSlaFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [batchFilter, setBatchFilter] = useState('');
   const [programFilter, setProgramFilter] = useState('');
   const [universityFilter, setUniversityFilter] = useState('');
   const [startDateFilter, setStartDateFilter] = useState('');
   const [endDateFilter, setEndDateFilter] = useState('');
+  const [ticketScope, setTicketScope] = useState('all');
   // Server-side pagination state
   const [currentPage, setCurrentPage] = useState(1);
   const [totalTickets, setTotalTickets] = useState(0);
@@ -119,6 +129,7 @@ const TicketsPage = () => {
     setDelayedFilter('');
     setFrtBucketFilter('');
     setClosureSlaFilter('');
+    setDepartmentFilter('');
     setStatusFilter('');
     window.history.replaceState({}, '', window.location.pathname);
   };
@@ -136,6 +147,7 @@ const TicketsPage = () => {
     const closureSlaParam = params.get('closure_sla');
     const pageParam = params.get('page');
     const searchParam = params.get('search');
+    const departmentParam = params.get('department_id') || params.get('department');
     const categoryParam = params.get('category_id') || params.get('category');
     const batchParam = params.get('batch_id') || params.get('batch');
     const programParam = params.get('program_id') || params.get('program');
@@ -149,6 +161,7 @@ const TicketsPage = () => {
     }
     // Always sync these from URL so list state matches the address bar (and clears when params are removed)
     setSearchQuery(searchParam || '');
+    setDepartmentFilter(departmentParam || '');
     setCategoryFilter(categoryParam || '');
     setBatchFilter(batchParam || '');
     setProgramFilter(programParam || '');
@@ -158,40 +171,31 @@ const TicketsPage = () => {
     setEndDateFilter(endDateParam || '');
     setFrtBucketFilter(frtBucketParam || '');
     setClosureSlaFilter(closureSlaParam || '');
-    
+
     if (resolutionTimeParam || ageingParam || agentIdParam || priorityParam || delayedParam || frtBucketParam || closureSlaParam || statusParam) {
-      // Handle resolution_time parameter (for closed tickets)
       if (resolutionTimeParam) {
         setResolutionTimeFilter(resolutionTimeParam);
         const resolvedStatus = statusParam || 'closed';
         setSelectedTab(resolvedStatus);
         setStatusFilter(resolvedStatus);
-      }
-      // Handle ageing parameter (for open tickets - FRT)
-      else if (ageingParam) {
+      } else if (ageingParam) {
         setResolutionTimeFilter(ageingParam);
         const resolvedStatus = statusParam || 'open';
         setSelectedTab(resolvedStatus);
         setStatusFilter(resolvedStatus);
-      }
-      // Handle FRT bucket (open ticket analysis)
-      else if (frtBucketParam) {
+      } else if (frtBucketParam) {
         const resolvedStatus = statusParam || 'open,in-progress';
         setSelectedTab(resolvedStatus);
         setStatusFilter(resolvedStatus);
-      }
-      // Handle closure SLA bucket
-      else if (closureSlaParam) {
+      } else if (closureSlaParam) {
         const resolvedStatus = statusParam || 'open,in-progress';
         setSelectedTab(resolvedStatus);
         setStatusFilter(resolvedStatus);
-      }
-      // Handle status parameter alone
-      else if (statusParam) {
+      } else if (statusParam) {
         setSelectedTab(statusParam);
         setStatusFilter(statusParam);
       }
-      
+
       if (agentIdParam) {
         setAgentIdFilter(agentIdParam);
       }
@@ -202,7 +206,6 @@ const TicketsPage = () => {
       if (delayedParam) {
         setDelayedFilter(delayedParam);
       }
-      // Clear other filters to avoid conflicts
       setFilters({ status: '', department: '' });
       setSelectedAgent('');
       setDateRange({ startDate: '', endDate: '' });
@@ -211,8 +214,7 @@ const TicketsPage = () => {
       setStatusFilter(statusParam);
       setFilters(prev => ({ ...prev, status: statusParam }));
     }
-    
-    // Mark as initialized after reading URL params
+
     setIsInitialized(true);
   }, [location.search]);
 
@@ -233,11 +235,11 @@ const TicketsPage = () => {
     if (!isInitialized) {
       return;
     }
-    
+
     fetchStatus();
     fetchRoles();
     fetchTickets();
-  }, [filters, selectedAgent, dateRange, resolutionTimeFilter, agentIdFilter, priorityFilter, delayedFilter, frtBucketFilter, closureSlaFilter, statusFilter, searchQuery, categoryFilter, batchFilter, programFilter, universityFilter, startDateFilter, endDateFilter, isInitialized, currentPage]);
+  }, [filters, selectedAgent, dateRange, resolutionTimeFilter, agentIdFilter, priorityFilter, delayedFilter, frtBucketFilter, closureSlaFilter, statusFilter, searchQuery, departmentFilter, categoryFilter, batchFilter, programFilter, universityFilter, startDateFilter, endDateFilter, ticketScope, isInitialized, currentPage]);
 
   const fetchStatus = async () => {
     try {
@@ -264,34 +266,17 @@ const TicketsPage = () => {
         page: currentPage,
         page_size: pageSize,
       };
-      
-      // Add agent and priority filters if present
-      if (agentIdFilter) {
-        params.agent_id = agentIdFilter;
-      }
-      if (priorityFilter) {
-        params.priority = priorityFilter;
-      }
-      
-      // Handle delayed filter (checkbox)
-      if (delayedFilter === 'true') {
-        params.delayed = 'true';
+      if (ticketScope && ticketScope !== 'all') {
+        params.scope = ticketScope;
       }
 
-      if (frtBucketFilter) {
-        params.frt_bucket = frtBucketFilter;
-      }
+      if (agentIdFilter) params.agent_id = agentIdFilter;
+      if (priorityFilter) params.priority = priorityFilter;
+      if (delayedFilter === 'true') params.delayed = 'true';
+      if (frtBucketFilter) params.frt_bucket = frtBucketFilter;
+      if (closureSlaFilter) params.closure_sla = closureSlaFilter;
+      if (statusFilter) params.status = statusFilter;
 
-      if (closureSlaFilter) {
-        params.closure_sla = closureSlaFilter;
-      }
-      
-      // Handle status filter from filter dropdown
-      if (statusFilter) {
-        params.status = statusFilter;
-      }
-      
-      // Handle resolution time filter based on selected tab or status filter
       if (resolutionTimeFilter) {
         if (selectedTab === 'open' || statusFilter === 'open') {
           params.ageing = resolutionTimeFilter;
@@ -301,32 +286,26 @@ const TicketsPage = () => {
           params.status = 'closed';
         }
       }
-      
-      // Add status filter if not "All" tab
+
       if (selectedTab !== 'All' && !statusFilter && !resolutionTimeFilter) {
         params.status = selectedTab;
       }
-      
-      // Add other filters
+
       if (filters.status) params.status = filters.status;
       if (filters.department) params.department_id = filters.department;
-      
-      if (dateRange.startDate) {
-        params.start_date = dateRange.startDate;
-      }
-      if (dateRange.endDate) {
-        params.end_date = dateRange.endDate;
-      }
 
-      // Server-side search and additional filters
+      if (dateRange.startDate) params.start_date = dateRange.startDate;
+      if (dateRange.endDate) params.end_date = dateRange.endDate;
+
       if (searchQuery) params.search = searchQuery;
+      if (departmentFilter) params.department_id = departmentFilter;
       if (categoryFilter) params.category_id = categoryFilter;
       if (batchFilter) params.batch_id = batchFilter;
       if (programFilter) params.program_id = programFilter;
       if (universityFilter) params.university_id = universityFilter;
       if (startDateFilter) params.start_date = startDateFilter;
       if (endDateFilter) params.end_date = endDateFilter;
-      
+
       const data = await ticketService.getTicketsPaginated(params);
       setTickets(data.tickets || []);
       setTotalTickets(data.total || 0);
@@ -349,10 +328,10 @@ const TicketsPage = () => {
       await fetchTickets();
       setShowNewTicketForm(false);
       setSuccessMessage({
-        ticketId: response.data.id,
-        title: response.data.title
+        ticketId: response?.id || response?.data?.id,
+        title: (typeof ticketData?.get === 'function' ? ticketData.get('title') : ticketData?.title) || 'New Ticket'
       });
-      setTimeout(() => setSuccessMessage(null), 5000); // Hide after 5 seconds
+      setTimeout(() => setSuccessMessage(null), 5000);
     } catch (error) {
       console.error('Error creating ticket:', error);
     }
@@ -374,12 +353,10 @@ const TicketsPage = () => {
     }));
   };
 
-  // Reset to page 1 when filters change
   const resetPage = () => {
     setCurrentPage(1);
   };
 
-  // Handle search change from TicketList (server-side)
   const handleSearchChange = (value) => {
     setSearchQuery(value);
     setCurrentPage(1);
@@ -393,9 +370,9 @@ const TicketsPage = () => {
     window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
   };
 
-  // Handle additional filter changes from TicketList (server-side)
   const handleTicketListFilterChange = (filterObj) => {
-    const { category, batch, program, university, agent_id, start_date, end_date } = filterObj;
+    const { department, category, batch, program, university, agent_id, start_date, end_date } = filterObj;
+    if (department !== undefined) setDepartmentFilter(department);
     if (category !== undefined) setCategoryFilter(category);
     if (batch !== undefined) setBatchFilter(batch);
     if (program !== undefined) setProgramFilter(program);
@@ -406,8 +383,52 @@ const TicketsPage = () => {
     setCurrentPage(1);
   };
 
-  // Tickets are already filtered server-side, use directly
   const filteredTickets = tickets;
+
+  const isGlobal = isGlobalViewer(user);
+  const isInitial = isInitialAgent(user);
+  const isResolverUser = Boolean(
+    user && (isGlobal || isDepartmentManager(user) || isAgent(user))
+  );
+  const canCreateOrMutate = !isWatcher(user) && !isGeneralManager(user);
+
+  const scopeTabs = [
+    ...(isGlobal || isInitial ? [{ key: 'initial_triage', label: 'Initial Triage Queue' }] : []),
+    ...((isGlobal || isDepartmentManager(user) || (isAgent(user) && user?.department_id))
+      ? [{ key: 'department_queue', label: 'Department Queue' }]
+      : []),
+    ...(isAgent(user) || isDepartmentManager(user) || isGlobal
+      ? [{ key: 'assigned_to_me', label: 'Assigned to Me' }]
+      : []),
+    { key: 'all', label: isGlobal ? 'All Organization Tickets' : 'All Accessible Tickets' },
+  ];
+
+  const exportCsv = () => {
+    if (!filteredTickets.length) return;
+    const escapeCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const headers = ['ID', 'Title', 'Status', 'Priority', 'Category', 'Requester', 'Requester Dept', 'Assigned To', 'Delayed', 'Archived', 'Created At'];
+    const rows = filteredTickets.map((t) => [
+      t.id,
+      t.title,
+      t.status?.description || t.status?.name || '',
+      t.priority || '',
+      t.category?.name || '',
+      t.created_by?.name || '',
+      t.created_by?.department_name || '',
+      t.assigned_to?.name || 'Unassigned',
+      t.is_delayed ? 'Yes' : 'No',
+      t.is_archived ? 'Yes' : 'No',
+      t.created_at || '',
+    ]);
+    const csv = [headers.map(escapeCsv).join(','), ...rows.map((r) => r.map(escapeCsv).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ticksy_tickets_${ticketScope}_page${currentPage}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="min-h-screen py-2 sm:py-4 px-0 sm:px-4 lg:px-8">
@@ -416,13 +437,12 @@ const TicketsPage = () => {
           {successMessage && (
             <div className="fixed top-4 right-4 bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded z-50">
               <p>
-                Ticket #{successMessage.ticketId} "{successMessage.title}" created successfully!
+                Ticket #{successMessage.ticketId} &ldquo;{successMessage.title}&rdquo; created successfully!
               </p>
             </div>
           )}
-          
         </div>
-        
+
         {showNewTicketForm ? (
           <div className="p-4 sm:p-6">
             <NewTicketForm
@@ -432,55 +452,88 @@ const TicketsPage = () => {
           </div>
         ) : (
           <div>
-            <div className="mt-4">
+            {/* Enterprise Queue Tabs */}
+            <div className="mb-4 px-4 sm:px-0 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {scopeTabs.map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => {
+                      setTicketScope(tab.key);
+                      setCurrentPage(1);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${ticketScope === tab.key
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+                      }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              {isGlobal && filteredTickets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={exportCsv}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 shadow-sm"
+                >
+                  Export CSV
+                </button>
+              )}
+            </div>
+
+            <div className="mt-2">
               <TicketList
                 loading={loading}
                 tickets={filteredTickets}
-                    resolutionTimeFilter={resolutionTimeFilter}
-                    priorityFilterValue={priorityFilter}
-                    agentIdFilter={agentIdFilter}
-                    syncedCategoryFilter={categoryFilter}
-                    syncedBatchFilter={batchFilter}
-                    syncedProgramFilter={programFilter}
-                    syncedUniversityFilter={universityFilter}
-                    statusFilterValue={statusFilter}
-                    delayedFilterValue={delayedFilter}
-                    searchValue={searchQuery}
-                    onSearchChange={handleSearchChange}
-                    onTicketListFilterChange={handleTicketListFilterChange}
-                    onResolutionFilterChange={(v) => { handleResolutionFilterChange(v); resetPage(); }}
-                    onPriorityFilterChange={(v) => { handlePriorityFilterChange(v); resetPage(); }}
-                    onStatusFilterChange={(v) => { handleStatusFilterChange(v); resetPage(); }}
-                    onDelayedFilterChange={(v) => { handleDelayedFilterChange(v); resetPage(); }}
-                    onClearAllFilters={() => { clearAllFilters(); setSearchQuery(''); setCategoryFilter(''); setBatchFilter(''); setProgramFilter(''); setUniversityFilter(''); setAgentIdFilter(''); setStartDateFilter(''); setEndDateFilter(''); resetPage(); }}
-                    serverPagination={{
-                      currentPage,
-                      totalPages,
-                      totalTickets,
-                      pageSize,
-                      onPageChange: setCurrentPage,
-                    }}
-                  />
-                  {!loading && filteredTickets.length === 0 && (
-                    <div className="bg-white rounded-none sm:rounded-lg shadow-sm overflow-hidden text-center py-12">
-                      <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                resolutionTimeFilter={resolutionTimeFilter}
+                priorityFilterValue={priorityFilter}
+                agentIdFilter={agentIdFilter}
+                syncedDepartmentFilter={departmentFilter}
+                syncedCategoryFilter={categoryFilter}
+                syncedBatchFilter={batchFilter}
+                syncedProgramFilter={programFilter}
+                syncedUniversityFilter={universityFilter}
+                statusFilterValue={statusFilter}
+                delayedFilterValue={delayedFilter}
+                searchValue={searchQuery}
+                onSearchChange={handleSearchChange}
+                onTicketListFilterChange={handleTicketListFilterChange}
+                onResolutionFilterChange={(v) => { handleResolutionFilterChange(v); resetPage(); }}
+                onPriorityFilterChange={(v) => { handlePriorityFilterChange(v); resetPage(); }}
+                onStatusFilterChange={(v) => { handleStatusFilterChange(v); resetPage(); }}
+                onDelayedFilterChange={(v) => { handleDelayedFilterChange(v); resetPage(); }}
+                onClearAllFilters={() => { clearAllFilters(); setSearchQuery(''); setDepartmentFilter(''); setCategoryFilter(''); setBatchFilter(''); setProgramFilter(''); setUniversityFilter(''); setAgentIdFilter(''); setStartDateFilter(''); setEndDateFilter(''); resetPage(); }}
+                serverPagination={{
+                  currentPage,
+                  totalPages,
+                  totalTickets,
+                  pageSize,
+                  onPageChange: setCurrentPage,
+                }}
+              />
+              {!loading && filteredTickets.length === 0 && (
+                <div className="bg-white rounded-none sm:rounded-lg shadow-sm overflow-hidden text-center py-12">
+                  <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                  </svg>
+                  <h3 className="mt-2 text-sm font-medium text-gray-900">No tickets found</h3>
+                  <p className="mt-1 text-sm text-gray-500">Get started by creating a new ticket.</p>
+                  <div className="mt-6">
+                    <button
+                      type="button"
+                      onClick={() => setShowNewTicketForm(true)}
+                      className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                    >
+                      <svg className="-ml-1 mr-2 h-5 w-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                        <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" />
                       </svg>
-                      <h3 className="mt-2 text-sm font-medium text-gray-900">No tickets found</h3>
-                      <p className="mt-1 text-sm text-gray-500">Get started by creating a new ticket.</p>
-                      <div className="mt-6">
-                        <button
-                          onClick={() => setShowNewTicketForm(true)}
-                          className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-                        >
-                          <svg className="-ml-1 mr-2 h-5 w-5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                            <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" />
-                          </svg>
-                          New Ticket
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                      New Ticket
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

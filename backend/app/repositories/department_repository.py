@@ -6,7 +6,10 @@ from typing import List
 
 def create_department(db: Session, department: DepartmentCreate) -> Department:
     """Create a new department."""
-    db_department = Department(**department.dict())
+    data = department.dict()
+    if not data.get("code"):
+        data["code"] = data["name"].strip().upper().replace(" ", "_")[:20]
+    db_department = Department(**data)
     db.add(db_department)
     db.commit()
     db.refresh(db_department)

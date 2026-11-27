@@ -192,7 +192,7 @@ const FRTMetrics = ({ programId = '', batchId = '' }) => {
                     <Box 
                       sx={{ 
                         height: '100%', 
-                        width: `${(overallFRT.responded_tickets / overallFRT.total_tickets) * 100}%`, 
+                        width: `${overallFRT.total_tickets > 0 ? (overallFRT.responded_tickets / overallFRT.total_tickets) * 100 : 0}%`, 
                         bgcolor: '#059669', 
                         borderRadius: '3px',
                         transition: 'width 1s ease'
@@ -228,7 +228,6 @@ const FRTMetrics = ({ programId = '', batchId = '' }) => {
                   </TableHead>
                   <TableBody>
                     {agentFRT.map((agent, index) => {
-                      const responseRate = (agent.responded_tickets / agent.total_tickets) * 100;
                       return (
                         <TableRow 
                           key={agent.agent_id}
@@ -275,7 +274,7 @@ const FRTMetrics = ({ programId = '', batchId = '' }) => {
                           </TableCell>
                           <TableCell align="center" sx={{ border: 'none', py: '10px' }}>
                             <Typography sx={{ fontSize: '12px', fontWeight: 600, color: textSecondary }}>
-                              {agent.total_tickets}
+                              {agent.responded_tickets} / {agent.total_tickets}
                             </Typography>
                           </TableCell>
                         </TableRow>

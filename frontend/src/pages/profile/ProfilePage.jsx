@@ -5,56 +5,36 @@ import { Chip, Divider } from '@mui/material';
 import { ROLES } from '../../utils/roles';
 
 function ProfilePage() {
-  const { user, updateUser } = useAuth();
-  const [isEditing, setIsEditing] = useState(false);
-  const [formData, setFormData] = useState({
+  const { user } = useAuth();
+  const [isEditing] = useState(false);
+  const [formData] = useState({
     name: user?.name || '',
     email: user?.email || '',
     currentPassword: '',
     newPassword: '',
     confirmPassword: ''
   });
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [error] = useState('');
+  const [success] = useState('');
 
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: value
-    }));
-  };
+  const handleChange = () => {};
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    setError('');
-    setSuccess('');
-
-    if (formData.newPassword && formData.newPassword !== formData.confirmPassword) {
-      setError('New passwords do not match');
-      return;
-    }
-
-    try {
-      await updateUser({
-        name: formData.name,
-        email: formData.email,
-        currentPassword: formData.currentPassword,
-        newPassword: formData.newPassword
-      });
-      setSuccess('Profile updated successfully');
-      setIsEditing(false);
-    } catch (err) {
-      setError(err.message || 'Failed to update profile');
-    }
   };
 
   // Helper function to render role-specific information
   const renderRoleSpecificInfo = () => {
     if (!user) return null;
 
-    const isCandidate = user.role?.name === 'candidate';
-    const isAgent = [ROLES.AGENT, ROLES.DEPARTMENT_MANAGER, ROLES.ADMIN, ROLES.DEPARTMENT_SUPERVISOR].includes(user.role?.name);
+    const isDelegatedAdmin =
+      user.role?.name === ROLES.DEPARTMENT_MANAGER && Boolean(user.is_delegated_admin);
+    const departmentList =
+      user.user_departments?.length > 0
+        ? user.user_departments.map((ud) => ud.department).filter(Boolean)
+        : user.department
+          ? [user.department]
+          : [];
 
     return (
       <div className="bg-white shadow px-4 py-5 sm:rounded-lg sm:p-6 mt-6">
@@ -69,95 +49,59 @@ function ProfilePage() {
             <div className="grid grid-cols-6 gap-6">
               <div className="col-span-6 sm:col-span-4">
                 <label className="block text-sm font-medium text-gray-700 mb-1">Role</label>
-                <div className="text-sm text-gray-900 bg-gray-100 rounded-md px-3 py-2">
+                <div className="text-sm text-gray-900 bg-gray-100 rounded-md px-3 py-2 flex flex-wrap items-center gap-2">
                   {user.role?.name ? (
                     <Chip 
-                      label={user.role.name.charAt(0).toUpperCase() + user.role.name.slice(1)} 
+                      label={user.role.name.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())} 
                       color="primary" 
                       variant="outlined" 
                     />
                   ) : 'Not assigned'}
+                  {isDelegatedAdmin && (
+                    <Chip
+                      label="Acting Admin (Delegated)"
+                      color="warning"
+                      size="small"
+                    />
+                  )}
                 </div>
               </div>
 
-              {isAgent && (
-                <>
-                  <div className="col-span-6">
-                    <Divider className="my-3" />
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Assigned Departments</label>
-                    <div className="flex flex-wrap gap-2">
-                      {user.user_departments?.length > 0 ? (
-                        user.user_departments.map((userDept) => (
-                          <Chip 
-                            key={userDept.department.id} 
-                            label={userDept.department.name} 
-                            color="success" 
-                            variant="outlined"
-                            className="mb-2" 
-                          />
-                        ))
-                      ) : (
-                        <span className="text-sm text-gray-500">No departments assigned</span>
-                      )}
-                    </div>
-                  </div>
+              <div className="col-span-6">
+                <Divider className="my-3" />
+                <label className="block text-sm font-medium text-gray-700 mb-1">Assigned Department</label>
+                <div className="flex flex-wrap gap-2">
+                  {departmentList.length > 0 ? (
+                    departmentList.map((dept) => (
+                      <Chip 
+                        key={dept.id || dept.name} 
+                        label={dept.name} 
+                        color="success" 
+                        variant="outlined"
+                        className="mb-2" 
+                      />
+                    ))
+                  ) : (
+                    <span className="text-sm text-gray-500">
+                      {user.role?.name === ROLES.ADMIN ? 'All departments (System Admin)' : 'No department assigned'}
+                    </span>
+                  )}
+                </div>
+              </div>
 
-                  <div className="col-span-6">
-                    <Divider className="my-3" />
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Assigned Categories</label>
-                    <div className="flex flex-wrap gap-2">
-                      {user.user_categories?.length > 0 ? (
-                        user.user_categories.map((userCat) => (
-                          <Chip 
-                            key={userCat.category.id} 
-                            label={`${userCat.category.name} (${userCat.category.department.name})`} 
-                            color="info" 
-                            variant="outlined"
-                            className="mb-2" 
-                          />
-                        ))
-                      ) : (
-                        <span className="text-sm text-gray-500">No categories assigned</span>
-                      )}
-                    </div>
+              {user.team && (
+                <div className="col-span-6">
+                  <Divider className="my-3" />
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Assigned Team</label>
+                  <div className="flex flex-wrap gap-2">
+                    <Chip
+                      label={user.team.name}
+                      color="info"
+                      variant="outlined"
+                      className="mb-2"
+                    />
                   </div>
-                </>
-              )}
-
-              {isCandidate && (
-                <>
-                  <div className="col-span-6">
-                    <Divider className="my-3" />
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Educational Information</label>
-                    
-                    {user.user_batches?.length > 0 ? (
-                      user.user_batches.map((userBatch) => (
-                        <div key={userBatch.batch.id} className="mb-4 bg-gray-50 p-3 rounded-md">
-                          <div className="grid grid-cols-2 gap-4">
-                            <div>
-                              <label className="block text-xs font-medium text-gray-500">University</label>
-                              <p className="text-sm">{userBatch.batch.program.university.name}</p>
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-gray-500">Program</label>
-                              <p className="text-sm">{userBatch.batch.program.name}</p>
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-gray-500">Batch</label>
-                              <p className="text-sm">{userBatch.batch.name}</p>
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-gray-500">Batch Description</label>
-                              <p className="text-sm">{userBatch.batch.description || 'No description'}</p>
-                            </div>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <span className="text-sm text-gray-500">No educational information available</span>
-                    )}
-                  </div>
-                </>
+                </div>
               )}
             </div>
           </div>

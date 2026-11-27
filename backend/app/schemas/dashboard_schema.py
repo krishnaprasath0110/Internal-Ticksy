@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Dict
 from pydantic import BaseModel
 
 class TicketMetrics(BaseModel):
@@ -38,6 +38,7 @@ class OpenTicketAgeingMetrics(BaseModel):
     frt_high: int
     frt_breached: int
     average_response_hours: Optional[float] = None
+    thresholds: Optional[Dict[str, int]] = None
 
 class PriorityMetrics(BaseModel):
     high: int
@@ -82,3 +83,4 @@ class ClosureSlaBucketMetrics(BaseModel):
 class ClosureSlaMetrics(BaseModel):
     resolution_72h: ClosureSlaBucketMetrics
     academic_affairs_120h: ClosureSlaBucketMetrics
+    thresholds: Optional[Dict[str, int]] = None

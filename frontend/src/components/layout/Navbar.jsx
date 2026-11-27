@@ -2,10 +2,14 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { formatRoleLabel, isWatcher, isGeneralManager, isInitialAgent } from '../../utils/roles';
 
 const Navbar = () => {
   const { user, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
+  const watcher = isWatcher(user);
+  const gm = isGeneralManager(user);
+  const canCreateTicket = !watcher && !gm;
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -84,20 +88,22 @@ const Navbar = () => {
               Tickets
             </Link>
             {/* Prominent New Ticket Button */}
-            <button
-              onClick={() => navigate('/tickets/new')}
-              className="inline-flex items-center px-4 py-2 text-sm font-semibold rounded-lg bg-gradient-to-r from-blue-500 to-purple-600 text-white hover:from-blue-600 hover:to-purple-700 hover:shadow-lg hover:shadow-blue-500/30 transform hover:scale-105 transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-blue-400/50"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-              </svg>
-              New Ticket
-            </button>
+            {canCreateTicket && (
+              <button
+                onClick={() => navigate('/tickets/new')}
+                className="inline-flex items-center px-4 py-2 text-sm font-semibold rounded-lg bg-gradient-to-r from-blue-500 to-purple-600 text-white hover:from-blue-600 hover:to-purple-700 hover:shadow-lg hover:shadow-blue-500/30 transform hover:scale-105 transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-blue-400/50"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                </svg>
+                New Ticket
+              </button>
+            )}
             
             {/* User Info - Desktop */}
             <div className="flex items-center space-x-2 pl-3 border-l border-white/20">
               <Link
-                
+                to="/profile"
                 className={`
                   ${isActive('/profile') ? 'bg-white/20' : 'hover:bg-white/10'}
                   flex items-center space-x-2 text-white px-2.5 py-1.5 rounded-lg transition-all duration-200
@@ -109,6 +115,18 @@ const Navbar = () => {
                 <span className="truncate max-w-[120px] hidden lg:inline text-sm font-medium" title={user?.name}>
                   {user?.name?.length > 12 ? `${user.name.substring(0, 12)}...` : user?.name}
                 </span>
+                <span className={`hidden xl:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                  watcher
+                    ? 'bg-slate-400/20 text-slate-200 border-slate-300/40'
+                    : 'bg-indigo-400/20 text-indigo-100 border-indigo-300/40'
+                }`}>
+                  {formatRoleLabel(user?.role?.name)}
+                </span>
+                {isInitialAgent(user) && (
+                  <span className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-400/20 text-emerald-200 border border-emerald-300/40">
+                    Stage 1 Triage
+                  </span>
+                )}
               </Link>
               <button
                 onClick={handleLogout}
@@ -149,17 +167,25 @@ const Navbar = () => {
       <div className={`md:hidden ${mobileMenuOpen ? 'block' : 'hidden'}`}>
         <div className="px-3 pt-3 pb-4 space-y-2 bg-gradient-to-b from-purple-900/95 to-indigo-900/95 backdrop-blur-lg">
           {/* User Info - Mobile */}
-          <div className="px-3 py-3 border-b border-white/20 mb-3">
+          <button
+            onClick={() => handleNavClick('/profile')}
+            className="w-full text-left px-3 py-3 border-b border-white/20 mb-3 rounded-lg hover:bg-white/10 transition-colors"
+          >
             <div className="flex items-center space-x-3 text-white">
               <div className="flex items-center justify-center h-10 w-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 text-white font-semibold">
                 {user?.name?.charAt(0).toUpperCase()}
               </div>
               <div>
-                <div className="text-sm font-semibold">{user?.name}</div>
+                <div className="text-sm font-semibold flex items-center gap-2">
+                  <span>{user?.name}</span>
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-400/20 text-indigo-100 border border-indigo-300/40">
+                    {formatRoleLabel(user?.role?.name)}
+                  </span>
+                </div>
                 <div className="text-xs text-gray-300 mt-0.5">{user?.email}</div>
               </div>
             </div>
-          </div>
+          </button>
 
           <button
             onClick={() => handleNavClick('/dashboard')}
@@ -193,15 +219,17 @@ const Navbar = () => {
           </button>
           
           {/* Prominent New Ticket Button - Mobile */}
-          <button
-            onClick={() => handleNavClick('/tickets/new')}
-            className="flex items-center justify-center w-full px-4 py-3 rounded-lg text-base font-semibold bg-gradient-to-r from-blue-500 to-purple-600 text-white hover:from-blue-600 hover:to-purple-700 shadow-lg hover:shadow-xl transition-all duration-200 mt-3"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-            </svg>
-            New Ticket
-          </button>
+          {canCreateTicket && (
+            <button
+              onClick={() => handleNavClick('/tickets/new')}
+              className="flex items-center justify-center w-full px-4 py-3 rounded-lg text-base font-semibold bg-gradient-to-r from-blue-500 to-purple-600 text-white hover:from-blue-600 hover:to-purple-700 shadow-lg hover:shadow-xl transition-all duration-200 mt-3"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+              </svg>
+              New Ticket
+            </button>
+          )}
           
           <button
             onClick={handleLogout}

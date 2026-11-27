@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { ROLES } from '../../utils/roles';
+import { ROLES, isGlobalViewer, isDepartmentManager, isGeneralManager, isWatcher } from '../../utils/roles';
 import { useTheme } from '../../context/ThemeContext';
 import { userService } from '../../services/user';
+import { getDepartments } from '../../services/department';
+import { getCategories } from '../../services/category';
 
 const statusColors = {
   'Open': {
@@ -13,6 +15,10 @@ const statusColors = {
   'In Progress': {
     light: 'bg-amber-100 text-amber-800',
     dark: 'bg-amber-900 text-amber-300'
+  },
+  'Resolved': {
+    light: 'bg-blue-100 text-blue-800',
+    dark: 'bg-blue-900 text-blue-300'
   },
   'Closed': {
     light: 'bg-gray-100 text-gray-800',
@@ -31,29 +37,33 @@ const statusColors = {
 const TicketCard = ({ ticket, onClick }) => {
   const { user } = useAuth();
   const { isDark } = useTheme();
+  const statusLabel = ticket.status?.description || ticket.status?.name || 'Open';
+  const statusStyle = statusColors[statusLabel] || statusColors['Open'];
+  const senderDisplay = ticket.created_by?.name || ticket.sender_name || ticket.sender_email || 'Email User';
+  const senderEmailDisplay = ticket.created_by?.email || ticket.sender_email || '';
   
   return (
     <tr 
       onClick={onClick}
       className={`hover:${isDark ? 'bg-gray-700' : 'bg-gray-50'} cursor-pointer transition-colors duration-150 ease-in-out border-b ${isDark ? 'border-gray-700' : 'border-gray-100'}`}
     >
-      {/* Ticket Info (ID, Title, Creator) */}
+      {/* Ticket Info (ID, Title, Sender/Creator) */}
       <td className="px-6 py-4 whitespace-nowrap">
         <div className="flex items-center space-x-3">
           <div className="flex-shrink-0">
             <div className={`h-8 w-8 rounded-full ${isDark ? 'bg-gray-600' : 'bg-gray-200'} flex items-center justify-center`}>
               <span className={`text-sm font-medium ${isDark ? 'text-gray-300' : 'text-gray-500'}`}>
-                {ticket.created_by?.name?.[0] || '?'}
+                {senderDisplay?.[0]?.toUpperCase() || '?'}
               </span>
             </div>
           </div>
           <div className="min-w-0">
             <div className="flex items-center">
               <span className={`text-sm font-medium ${isDark ? 'text-gray-200' : 'text-gray-900'}`}>#{ticket.id}</span>
-              <span className={`ml-2 text-sm text-gray-500`}>{ticket.created_by?.name}</span>
+              <span className={`ml-2 text-sm text-gray-500`}>{senderDisplay}</span>
             </div>
             <div className={`text-xs text-gray-500 mt-0.5`}>
-              {ticket.created_by?.email}
+              {senderEmailDisplay}
             </div>
             <h3 className={`text-sm font-medium ${isDark ? 'text-gray-200' : 'text-gray-900'} mt-1 truncate max-w-xs`}>
               {ticket.title}
@@ -65,47 +75,49 @@ const TicketCard = ({ ticket, onClick }) => {
       {/* Status */}
       <td className="px-6 py-4 whitespace-nowrap">
         <div className="flex items-center space-x-2">
-          <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? statusColors[ticket.status.description].dark : statusColors[ticket.status.description].light}`}>
-            {ticket.status.description}
+          <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? statusStyle.dark : statusStyle.light}`}>
+            {statusLabel}
           </span>
-          {ticket.is_delayed && user.role.name !== ROLES.CANDIDATE && (
-            <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? statusColors['Delayed'].dark : statusColors['Delayed'].light}`}>
-              Delayed
+          {ticket.routing_stage === 'initial_triage' && (
+            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800">
+              Initial Triage
             </span>
           )}
         </div>
       </td>
 
-      {/* Category */}
+      {/* Department / Stage */}
       <td className="px-6 py-4 whitespace-nowrap">
-        <div className={`inline-flex items-center space-x-1.5 ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-50 text-gray-700'} px-2.5 py-0.5 rounded-full text-xs font-medium`}>
-          <span>{ticket.category?.name || 'Unknown'}</span>
+        <div className="flex flex-col gap-1">
+          <div className={`inline-flex items-center space-x-1.5 ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-50 text-gray-700'} px-2.5 py-0.5 rounded-full text-xs font-medium`}>
+            <span>{ticket.department?.name || (ticket.routing_stage === 'initial_triage' ? 'Initial Support Group' : 'Unassigned')}</span>
+          </div>
+          {ticket.team_name && (
+            <span className="text-[11px] text-purple-700 px-2">{ticket.team_name}</span>
+          )}
         </div>
       </td>
 
-      {/* Priority - Internal Users Only */}
-      {user.role.name !== ROLES.CANDIDATE && (
-        <td className="px-6 py-4 whitespace-nowrap">
-          {ticket.priority ? (
-            <span 
-              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold uppercase ${
-                ticket.priority === 'high' 
-                  ? 'bg-red-100 text-red-800'
-                  : ticket.priority === 'medium'
-                  ? 'bg-orange-100 text-orange-800'
-                  : 'bg-green-100 text-green-800'
-              }`}
-            >
-              {ticket.priority}
-            </span>
-          ) : (
-            <span className="text-xs text-gray-400">-</span>
-          )}
-        </td>
-      )}
+      {/* Priority */}
+      <td className="px-6 py-4 whitespace-nowrap">
+        {ticket.priority ? (
+          <span 
+            className={`px-2.5 py-0.5 rounded-full text-xs font-semibold uppercase ${
+              ticket.priority === 'high' 
+                ? 'bg-red-100 text-red-800'
+                : ticket.priority === 'medium'
+                ? 'bg-orange-100 text-orange-800'
+                : 'bg-green-100 text-green-800'
+            }`}
+          >
+            {ticket.priority}
+          </span>
+        ) : (
+          <span className="text-xs text-gray-400">-</span>
+        )}
+      </td>
 
       {/* Assigned To */}
-      {user.role.name !== ROLES.CANDIDATE && (
       <td className="px-6 py-4">
         <div className="flex items-center gap-1 flex-wrap">
           {ticket?.assigned_to ? (
@@ -113,53 +125,35 @@ const TicketCard = ({ ticket, onClick }) => {
               className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800"
               title={ticket.assigned_to.email}
             >
-              {ticket.assigned_to.name} (Assigned)
+              {ticket.assigned_to.name}
             </div>
           ) : (
-            ticket?.category_agents && ticket.category_agents.length > 0 ? (
-              ticket.category_agents.map((agent) => (
-                <div
-                  key={agent.id}
-                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-500`}
-                  title={agent.email}
-                >
-                  {agent.name}
-                </div>
-              ))
-            ) : (
-              <span className="text-sm text-gray-500">No agents</span>
-            )
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600">
+              {ticket.department?.name ? `${ticket.department.name} Queue` : 'Initial Queue'}
+            </span>
           )}
         </div>
       </td>
-      )}
 
-      {/* Batch */}
+      {/* Requester Department & Team */}
       <td className="px-6 py-4 whitespace-nowrap">
-        <span className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-          {ticket.created_by?.batch_info?.batch_name || 'N/A'}
-        </span>
-      </td>
-
-      {/* Program */}
-      <td className="px-6 py-4 whitespace-nowrap">
-        <span className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-          {ticket.created_by?.batch_info?.program_name || 'N/A'}
-        </span>
-      </td>
-
-      {/* University */}
-      <td className="px-6 py-4 whitespace-nowrap">
-        <span className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-          {ticket.created_by?.batch_info?.university_name || 'N/A'}
-        </span>
+        <div className="flex flex-col items-start gap-1">
+          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'}`}>
+            {ticket.created_by?.department_name || 'N/A'}
+          </span>
+          {(ticket.team_name || ticket.created_by?.team_name) && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-purple-100 text-purple-800">
+              {ticket.team_name || ticket.created_by?.team_name}
+            </span>
+          )}
+        </div>
       </td>
 
 
       {/* Created At */}
       <td className="px-6 py-4 whitespace-nowrap">
         <span className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-          {ticket.created_at ? new Date(ticket.created_at + 'Z').toLocaleString('en-IN', {
+          {ticket.created_at ? new Date(ticket.created_at).toLocaleString('en-IN', {
             year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true
           }) : 'N/A'}
         </span>
@@ -174,6 +168,7 @@ const TicketList = ({
   resolutionTimeFilter = '',
   priorityFilterValue = '',
   agentIdFilter = '',
+  syncedDepartmentFilter = '',
   syncedCategoryFilter = '',
   syncedBatchFilter = '',
   syncedProgramFilter = '',
@@ -195,6 +190,7 @@ const TicketList = ({
   const { isDark } = useTheme();
   const [filters, setFilters] = useState({
     status: '',
+    department: '',
     category: '',
     assigned_to: '',
     created_by: '',
@@ -216,6 +212,22 @@ const TicketList = ({
   const ticketsPerPage = serverPagination ? serverPagination.pageSize : 20;
 
   const [directoryAgents, setDirectoryAgents] = useState([]);
+  const [departmentsList, setDepartmentsList] = useState([]);
+  const [allCategoriesList, setAllCategoriesList] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([getDepartments(), getCategories()])
+      .then(([depts, cats]) => {
+        if (cancelled) return;
+        setDepartmentsList(Array.isArray(depts) ? depts : []);
+        setAllCategoriesList(Array.isArray(cats) ? cats : []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Load full agent list for filter labels and dropdown (current page alone is not enough)
   useEffect(() => {
@@ -241,6 +253,7 @@ const TicketList = ({
     if (!serverPagination) return;
     setFilters((prev) => ({
       ...prev,
+      department: syncedDepartmentFilter || '',
       category: syncedCategoryFilter || '',
       batch: syncedBatchFilter || '',
       program: syncedProgramFilter || '',
@@ -249,6 +262,7 @@ const TicketList = ({
     }));
   }, [
     serverPagination,
+    syncedDepartmentFilter,
     syncedCategoryFilter,
     syncedBatchFilter,
     syncedProgramFilter,
@@ -406,7 +420,8 @@ const TicketList = ({
   const handleFilterChange = (field, value) => {
     setFilters(prev => ({
       ...prev,
-      [field]: value
+      [field]: value,
+      ...(field === 'department' ? { category: '' } : {}),
     }));
     
     // Update URL parameters (canonical *_id keys match TicketsPage URL restore)
@@ -416,6 +431,7 @@ const TicketList = ({
       batch: 'batch_id',
       program: 'program_id',
       university: 'university_id',
+      department: 'department_id',
       category: 'category_id',
     };
     const urlField = urlFieldMap[field] || field;
@@ -423,6 +439,7 @@ const TicketList = ({
       batch_id: ['batch'],
       program_id: ['program'],
       university_id: ['university'],
+      department_id: ['department'],
       category_id: ['category'],
     };
     if (value && value !== 'all') {
@@ -432,11 +449,16 @@ const TicketList = ({
       params.delete(urlField);
       (legacyKeys[urlField] || []).forEach((k) => params.delete(k));
     }
+    if (field === 'department') {
+      params.delete('category_id');
+      params.delete('category');
+    }
     window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
 
     // If server-side filtering is available, notify parent
     if (onTicketListFilterChange && serverPagination) {
       const filterMap = {
+        department: 'department',
         category: 'category',
         batch: 'batch',
         program: 'program',
@@ -444,7 +466,11 @@ const TicketList = ({
         assigned_to: 'agent_id',
       };
       if (filterMap[field]) {
-        onTicketListFilterChange({ [filterMap[field]]: value || '' });
+        const updatePayload = { [filterMap[field]]: value || '' };
+        if (field === 'department') {
+          updatePayload.category = '';
+        }
+        onTicketListFilterChange(updatePayload);
       }
       // Handle date range
       if (field === 'date_range') {
@@ -621,7 +647,7 @@ const TicketList = ({
               </svg>
               <h3 className={`text-lg font-semibold ${isDark ? 'text-gray-200' : 'text-gray-900'}`}>Filters</h3>
             </div>
-            {(searchQuery || filters.status || filters.category || filters.assigned_to || filters.created_by || filters.batch || filters.program || filters.university || filters.date_range !== 'all' || localResolutionFilter || localPriorityFilter || localStatusFilter || localDelayedFilter) && (
+            {(searchQuery || filters.status || filters.department || filters.category || filters.assigned_to || filters.created_by || filters.batch || filters.program || filters.university || filters.date_range !== 'all' || localResolutionFilter || localPriorityFilter || localStatusFilter || localDelayedFilter) && (
               <button
                 onClick={() => {
                   setSearchQuery('');
@@ -691,10 +717,30 @@ const TicketList = ({
                 <option value="">All Status</option>
                 <option value="open">Open</option>
                 <option value="in-progress">In Progress</option>
+                <option value="resolved">Resolved</option>
                 <option value="closed">Closed</option>
                 <option value="not-applicable">Not Applicable</option>
               </select>
             </div>
+
+            {/* Department Filter */}
+            {isGlobalViewer(user) && (
+              <div>
+                <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Department</label>
+                <select
+                  value={filters.department}
+                  onChange={(e) => handleFilterChange('department', e.target.value)}
+                  className={`bg-${isDark ? 'gray-700' : 'gray-50'} block w-full pl-3 pr-8 py-2 rounded-md border-${isDark ? 'gray-600' : 'gray-300'} shadow-sm focus:border-${isDark ? 'indigo-500' : 'indigo-500'} focus:ring-1 focus:ring-${isDark ? 'indigo-500' : 'indigo-500'} text-sm ${isDark ? 'text-gray-200' : 'text-gray-900'}`}
+                >
+                  <option value="">All Departments</option>
+                  {departmentsList.map((dept) => (
+                    <option key={dept.id} value={dept.id}>
+                      {dept.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Category Filter */}
             <div>
@@ -705,16 +751,24 @@ const TicketList = ({
                 className={`bg-${isDark ? 'gray-700' : 'gray-50'} block w-full pl-3 pr-8 py-2 rounded-md border-${isDark ? 'gray-600' : 'gray-300'} shadow-sm focus:border-${isDark ? 'indigo-500' : 'indigo-500'} focus:ring-1 focus:ring-${isDark ? 'indigo-500' : 'indigo-500'} text-sm ${isDark ? 'text-gray-200' : 'text-gray-900'}`}
               >
                 <option value="">All Categories</option>
-                {uniqueCategories.map(id => (
-                  <option key={id} value={id}>
-                    {tickets.find(t => t.category?.id === id)?.category?.name || 'Unknown'}
+                {(allCategoriesList.length > 0
+                  ? allCategoriesList.filter(
+                      (c) => !filters.department || String(c.department_id) === String(filters.department)
+                    )
+                  : uniqueCategories.map((id) => ({
+                      id,
+                      name: tickets.find((t) => t.category?.id === id)?.category?.name || 'Unknown',
+                    }))
+                ).map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
                   </option>
                 ))}
               </select>
             </div>
 
             {/* Assigned To Filter */}
-            {user.role.name !== ROLES.AGENT && user.role.name !== ROLES.CANDIDATE && (
+            {user.role.name !== ROLES.AGENT && (
               <div>
                 <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Agent</label>
                 <select
@@ -737,82 +791,23 @@ const TicketList = ({
             )}
 
             {/* Priority Filter */}
-            {(user.role.name === ROLES.AGENT || user.role.name === ROLES.DEPARTMENT_SUPERVISOR || user.role.name === ROLES.DEPARTMENT_MANAGER || user.role.name === ROLES.ADMIN) && (
-              <div>
-                <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Priority</label>
-                <select
-                  value={localPriorityFilter}
-                  onChange={(e) => handlePriorityFilterChange(e.target.value)}
-                  className={`bg-${isDark ? 'gray-700' : 'gray-50'} block w-full pl-3 pr-8 py-2 rounded-md border-${isDark ? 'gray-600' : 'gray-300'} shadow-sm focus:border-${isDark ? 'indigo-500' : 'indigo-500'} focus:ring-1 focus:ring-${isDark ? 'indigo-500' : 'indigo-500'} text-sm ${isDark ? 'text-gray-200' : 'text-gray-900'}`}
-                >
-                  <option value="">All Priorities</option>
-                  <option value="high">High Priority</option>
-                  <option value="medium">Medium Priority</option>
-                  <option value="low">Low Priority</option>
-                </select>
-              </div>
-            )}
+            <div>
+              <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Priority</label>
+              <select
+                value={localPriorityFilter}
+                onChange={(e) => handlePriorityFilterChange(e.target.value)}
+                className={`bg-${isDark ? 'gray-700' : 'gray-50'} block w-full pl-3 pr-8 py-2 rounded-md border-${isDark ? 'gray-600' : 'gray-300'} shadow-sm focus:border-${isDark ? 'indigo-500' : 'indigo-500'} focus:ring-1 focus:ring-${isDark ? 'indigo-500' : 'indigo-500'} text-sm ${isDark ? 'text-gray-200' : 'text-gray-900'}`}
+              >
+                <option value="">All Priorities</option>
+                <option value="high">High Priority</option>
+                <option value="medium">Medium Priority</option>
+                <option value="low">Low Priority</option>
+              </select>
+            </div>
           {/* </div> */}
 
           {/* Second Row - Additional Filters */}
           {/* <div className="grid grid-cols-1 md:grid-cols-6 gap-4"> */}
-
-            {/* Batch Filter */}
-            {user.role.name !== ROLES.CANDIDATE && (
-              <div>
-                <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Batch</label>
-                <select
-                  value={filters.batch}
-                  onChange={(e) => handleFilterChange('batch', e.target.value)}
-                  className={`bg-${isDark ? 'gray-700' : 'gray-50'} block w-full pl-3 pr-8 py-2 rounded-md border-${isDark ? 'gray-600' : 'gray-300'} shadow-sm focus:border-${isDark ? 'indigo-500' : 'indigo-500'} focus:ring-1 focus:ring-${isDark ? 'indigo-500' : 'indigo-500'} text-sm ${isDark ? 'text-gray-200' : 'text-gray-900'}`}
-                >
-                  <option value="">All Batches</option>
-                  {uniqueBatches.map(id => (
-                    <option key={id} value={id}>
-                      {tickets.find(t => t.created_by?.batch_info?.batch_id === id)?.created_by?.batch_info?.batch_name || 'Unknown'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {/* Program Filter */}
-            {user.role.name !== ROLES.CANDIDATE && (
-              <div>
-                <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Program</label>
-                <select
-                  value={filters.program}
-                  onChange={(e) => handleFilterChange('program', e.target.value)}
-                  className={`bg-${isDark ? 'gray-700' : 'gray-50'} block w-full pl-3 pr-8 py-2 rounded-md border-${isDark ? 'gray-600' : 'gray-300'} shadow-sm focus:border-${isDark ? 'indigo-500' : 'indigo-500'} focus:ring-1 focus:ring-${isDark ? 'indigo-500' : 'indigo-500'} text-sm ${isDark ? 'text-gray-200' : 'text-gray-900'}`}
-                >
-                  <option value="">All Programs</option>
-                  {uniquePrograms.map(id => (
-                    <option key={id} value={id}>
-                      {tickets.find(t => t.created_by?.batch_info?.program_id === id)?.created_by?.batch_info?.program_name || 'Unknown'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {/* University Filter */}
-            {user.role.name !== ROLES.CANDIDATE && (
-              <div>
-                <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>University</label>
-                <select
-                  value={filters.university}
-                  onChange={(e) => handleFilterChange('university', e.target.value)}
-                  className={`bg-${isDark ? 'gray-700' : 'gray-50'} block w-full pl-3 pr-8 py-2 rounded-md border-${isDark ? 'gray-600' : 'gray-300'} shadow-sm focus:border-${isDark ? 'indigo-500' : 'indigo-500'} focus:ring-1 focus:ring-${isDark ? 'indigo-500' : 'indigo-500'} text-sm ${isDark ? 'text-gray-200' : 'text-gray-900'}`}
-                >
-                  <option value="">All Universities</option>
-                  {uniqueUniversities.map(id => (
-                    <option key={id} value={id}>
-                      {tickets.find(t => t.created_by?.batch_info?.university_id === id)?.created_by?.batch_info?.university_name || 'Unknown'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
 
             {/* Delayed Filter - Checkbox */}
             {user.role.name !== ROLES.CANDIDATE && (
@@ -892,9 +887,23 @@ const TicketList = ({
       </div>
 
       {/* Active Filters - Always visible when filters are applied */}
-      {(searchQuery || filters.status || filters.category || filters.assigned_to || filters.created_by || filters.batch || filters.program || filters.university || filters.date_range !== 'all' || localResolutionFilter || localPriorityFilter || localStatusFilter || localDelayedFilter) && (
+      {(searchQuery || filters.status || filters.department || filters.category || filters.assigned_to || filters.created_by || filters.batch || filters.program || filters.university || filters.date_range !== 'all' || localResolutionFilter || localPriorityFilter || localStatusFilter || localDelayedFilter) && (
         <div className={`bg-${isDark ? 'gray-800' : 'white'} shadow-sm rounded-lg border border-${isDark ? 'gray-700' : 'gray-100'} mb-4 p-4`}>
           <div className="flex flex-wrap gap-2 mb-3">
+              {filters.department && (
+                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-100 text-indigo-800'}`}>
+                  Department: {departmentsList.find(d => String(d.id) === String(filters.department))?.name || filters.department}
+                  <button
+                    onClick={() => handleFilterChange('department', '')}
+                    className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-gray-600 hover:bg-gray-200 focus:outline-none"
+                  >
+                    <span className="sr-only">Remove filter</span>
+                    <svg className="h-2 w-2" stroke="currentColor" fill="none" viewBox="0 0 8 8">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M1 1l6 6m0-6L1 7" />
+                    </svg>
+                  </button>
+                </span>
+              )}
               {searchQuery && (
                 <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-100 text-indigo-800'}`}>
                   Search: {searchQuery}
@@ -942,48 +951,6 @@ const TicketList = ({
                   Created by: {tickets.find(t => t.created_by?.id === parseInt(filters.created_by))?.created_by?.name || 'Unknown'}
                   <button
                     onClick={() => handleFilterChange('created_by', '')}
-                    className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-gray-600 hover:bg-gray-200 focus:outline-none"
-                  >
-                    <span className="sr-only">Remove filter</span>
-                    <svg className="h-2 w-2" stroke="currentColor" fill="none" viewBox="0 0 8 8">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M1 1l6 6m0-6L1 7" />
-                    </svg>
-                  </button>
-                </span>
-              )}
-              {filters.batch && (
-                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-100 text-indigo-800'}`}>
-                  Batch: {tickets.find(t => t.created_by?.batch_info?.batch_id === parseInt(filters.batch))?.created_by?.batch_info?.batch_name || 'Unknown'}
-                  <button
-                    onClick={() => handleFilterChange('batch', '')}
-                    className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-gray-600 hover:bg-gray-200 focus:outline-none"
-                  >
-                    <span className="sr-only">Remove filter</span>
-                    <svg className="h-2 w-2" stroke="currentColor" fill="none" viewBox="0 0 8 8">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M1 1l6 6m0-6L1 7" />
-                    </svg>
-                  </button>
-                </span>
-              )}
-              {filters.program && (
-                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-100 text-indigo-800'}`}>
-                  Program: {tickets.find(t => t.created_by?.batch_info?.program_id === parseInt(filters.program))?.created_by?.batch_info?.program_name || 'Unknown'}
-                  <button
-                    onClick={() => handleFilterChange('program', '')}
-                    className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-gray-600 hover:bg-gray-200 focus:outline-none"
-                  >
-                    <span className="sr-only">Remove filter</span>
-                    <svg className="h-2 w-2" stroke="currentColor" fill="none" viewBox="0 0 8 8">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M1 1l6 6m0-6L1 7" />
-                    </svg>
-                  </button>
-                </span>
-              )}
-              {filters.university && (
-                <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-100 text-indigo-800'}`}>
-                  University: {tickets.find(t => t.created_by?.batch_info?.university_id === parseInt(filters.university))?.created_by?.batch_info?.university_name || 'Unknown'}
-                  <button
-                    onClick={() => handleFilterChange('university', '')}
                     className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-gray-600 hover:bg-gray-200 focus:outline-none"
                   >
                     <span className="sr-only">Remove filter</span>
@@ -1186,11 +1153,10 @@ const TicketList = ({
                     <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
                     </svg>
-                    <span>Category</span>
+                    <span>Department / Stage</span>
                   </div>
                 </th>
 
-                {user.role.name !== ROLES.CANDIDATE && (
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   <div className="flex items-center space-x-2">
                     <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1199,41 +1165,22 @@ const TicketList = ({
                     <span>Priority</span>
                   </div>
                 </th>
-                )}
 
-                {user.role.name !== ROLES.CANDIDATE && (
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   <div className="flex items-center space-x-2">
                     <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                     </svg>
-                    <span>Assigned To</span>
+                    <span>Owner / Queue</span>
                   </div>
                 </th>
-                )}
                 
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  <div className="flex items-center space-x-2">
-                    <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                    </svg>
-                    <span>Batch</span>
-                  </div>
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  <div className="flex items-center space-x-2">
-                    <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-                    </svg>
-                    <span>Program</span>
-                  </div>
-                </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   <div className="flex items-center space-x-2">
                     <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
                     </svg>
-                    <span>University</span>
+                    <span>Dept / Course</span>
                   </div>
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">

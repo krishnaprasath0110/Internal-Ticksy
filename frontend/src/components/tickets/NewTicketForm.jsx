@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ticketService } from '../../services/ticket';
 import { getCategories } from '../../services/category';
 import { getDepartments } from '../../services/department';
+import { getTeams } from '../../services/team';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '../../context/ThemeContext';
 
@@ -21,6 +22,7 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
     title: '',
     description: '',
     department_id: '',
+    team_id: '',
     category_id: '',
     attachments: []
   });
@@ -29,6 +31,7 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
   const [error, setError] = useState(null);
   const [categories, setCategories] = useState([]);
   const [departments, setDepartments] = useState([]);
+  const [teams, setTeams] = useState([]);
   const [filteredCategories, setFilteredCategories] = useState([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef(null);
@@ -49,6 +52,7 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
   useEffect(() => {
     fetchDepartments();
     fetchCategories();
+    getTeams(null, false).then((data) => setTeams(Array.isArray(data) ? data : [])).catch(() => {});
   }, []);
 
   // Close dropdown when clicking outside
@@ -73,9 +77,10 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
       );
       setFilteredCategories(departmentCategories);
       
-      // Reset category selection when department changes
+      // Reset category & team selection when department changes
       setFormData(prev => ({
         ...prev,
+        team_id: '',
         category_id: ''
       }));
     } else {
@@ -130,7 +135,7 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
       
       // Reset the file input
       e.target.value = '';
-    } else if (name === 'category_id' || name === 'department_id') {
+    } else if (name === 'category_id' || name === 'department_id' || name === 'team_id') {
       setFormData(prev => ({
         ...prev,
         [name]: parseInt(value, 10) || ''
@@ -200,8 +205,8 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
     setLoading(true);
     setError(null);
 
-    if (!formData.title || !formData.description || !formData.category_id) {
-      setError('Please fill out all required fields.');
+    if (!formData.title || !formData.description) {
+      setError('Please fill out title and description.');
       setLoading(false);
       return;
     }
@@ -210,7 +215,15 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
       const ticketFormData = new FormData();
       ticketFormData.append('title', formData.title);
       ticketFormData.append('description', formData.description);
-      ticketFormData.append('category_id', formData.category_id);
+      if (formData.department_id) {
+        ticketFormData.append('department_id', formData.department_id);
+      }
+      if (formData.team_id) {
+        ticketFormData.append('team_id', formData.team_id);
+      }
+      if (formData.category_id) {
+        ticketFormData.append('category_id', formData.category_id);
+      }
 
       if (formData.attachments.length > 0) {
         formData.attachments.forEach(file => {
@@ -284,15 +297,14 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
             />
           </div>
 
-          {/* Department */}
+          {/* Routing Target (Optional: defaults to Stage 1 Initial Support Group) */}
           <div className="space-y-2">
             <label htmlFor="department_id" className={`block text-sm font-semibold ${isDark ? 'text-gray-200' : 'text-gray-900'}`}>
-              Department
+              Initial Routing <span className="text-xs font-normal text-gray-500">(Defaults to Stage 1 Initial Support Agents)</span>
             </label>
             <select
               name="department_id"
               id="department_id"
-              required
               value={formData.department_id}
               onChange={handleChange}
               className={`block w-full px-2 py-3 rounded-lg border ${
@@ -301,12 +313,39 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
                   : 'bg-white border-gray-300 focus:border-indigo-500 focus:ring-indigo-500'
               } shadow-sm sm:text-sm transition-colors duration-200`}
             >
-              <option value="">Select a department</option>
+              <option value="">Initial Support Group (Stage 1 Triage — Recommended)</option>
               {departments.map(department => (
-                <option key={department.id} value={department.id}>{department.name}</option>
+                <option key={department.id} value={department.id}>Direct to {department.name}</option>
               ))}
             </select>
           </div>
+
+          {/* Conditional Team / Course selector when selected department has active teams */}
+          {teams.some(t => t.department_id === parseInt(formData.department_id, 10)) && (
+            <div className="space-y-2">
+              <label htmlFor="team_id" className={`block text-sm font-semibold ${isDark ? 'text-gray-200' : 'text-gray-900'}`}>
+                Team / Course Group <span className="text-xs font-normal text-gray-500">(Optional — notifies only this course team)</span>
+              </label>
+              <select
+                name="team_id"
+                id="team_id"
+                value={formData.team_id}
+                onChange={handleChange}
+                className={`block w-full px-2 py-3 rounded-lg border ${
+                  isDark
+                    ? 'bg-gray-800 border-gray-700 text-gray-100 focus:border-blue-500 focus:ring-blue-500'
+                    : 'bg-white border-gray-300 focus:border-indigo-500 focus:ring-indigo-500'
+                } shadow-sm sm:text-sm transition-colors duration-200`}
+              >
+                <option value="">All teams in department</option>
+                {teams
+                  .filter(t => t.department_id === parseInt(formData.department_id, 10))
+                  .map(team => (
+                    <option key={team.id} value={team.id}>{team.name}</option>
+                  ))}
+              </select>
+            </div>
+          )}
 
           {/* Category - Custom Dropdown with Info Icons */}
           <div className="space-y-2">
@@ -333,12 +372,11 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
                 </span>
               </button>
               
-              {/* Hidden input for form validation */}
+              {/* Hidden input for optional category */}
               <input 
                 type="hidden" 
                 name="category_id" 
                 value={formData.category_id} 
-                required 
               />
               
               {/* Dropdown menu */}

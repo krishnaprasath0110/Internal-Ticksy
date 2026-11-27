@@ -14,6 +14,9 @@ class UserService {
       if (filters.category_id) {
         params.append('category_id', filters.category_id);
       }
+      if (filters.for_routing) {
+        params.append('for_routing', 'true');
+      }
 
       const queryString = params.toString();
       const url = `/users/${queryString ? `?${queryString}` : ''}`;
@@ -26,6 +29,20 @@ class UserService {
       return response.data;
     } catch (error) {
       console.error('Error in getUsers:', error);
+      throw error.response?.data || error;
+    }
+  }
+
+  async createUser(userData) {
+    try {
+      const response = await api.post('/users/', userData, {
+        headers: {
+          ...getAuthHeader()
+        }
+      });
+      return response.data;
+    } catch (error) {
+      console.error('Error in createUser:', error);
       throw error.response?.data || error;
     }
   }
@@ -186,6 +203,78 @@ class UserService {
       return response.data;
     } catch (error) {
       console.error('Error in importCandidates:', error);
+      throw error.response?.data || error;
+    }
+  }
+
+  async updateUserRole(userId, payload) {
+    try {
+      const response = await api.put(`/users/${userId}/role`, payload, {
+        headers: { 'Content-Type': 'application/json', ...getAuthHeader() }
+      });
+      return response.data;
+    } catch (error) {
+      throw error.response?.data || error;
+    }
+  }
+
+  async getRemovalImpact(userId) {
+    try {
+      const response = await api.get(`/users/${userId}/removal-impact`, {
+        headers: { ...getAuthHeader() }
+      });
+      return response.data;
+    } catch (error) {
+      throw error.response?.data || error;
+    }
+  }
+
+  async safeRemoveUser(userId, payload) {
+    try {
+      const response = await api.post(`/users/${userId}/safe-remove`, payload, {
+        headers: { 'Content-Type': 'application/json', ...getAuthHeader() }
+      });
+      return response.data;
+    } catch (error) {
+      throw error.response?.data || error;
+    }
+  }
+
+  async getTransferPreview(userId, newDepartmentId = null, newTeamId = null) {
+    try {
+      const params = {};
+      if (newDepartmentId !== null && newDepartmentId !== '') params.new_department_id = Number(newDepartmentId);
+      if (newTeamId !== null && newTeamId !== '') params.new_team_id = Number(newTeamId);
+      const response = await api.get(`/users/${userId}/transfer-preview`, {
+        params,
+        headers: { ...getAuthHeader() }
+      });
+      return response.data;
+    } catch (error) {
+      throw error.response?.data || error;
+    }
+  }
+
+  async transferUser(userId, payload) {
+    try {
+      const response = await api.post(`/users/${userId}/transfer`, payload, {
+        headers: { 'Content-Type': 'application/json', ...getAuthHeader() }
+      });
+      return response.data;
+    } catch (error) {
+      throw error.response?.data || error;
+    }
+  }
+
+  async getTransferHistory(userId = null) {
+    try {
+      const params = userId ? { user_id: userId } : {};
+      const response = await api.get('/users/transfer-history', {
+        params,
+        headers: { ...getAuthHeader() }
+      });
+      return response.data;
+    } catch (error) {
       throw error.response?.data || error;
     }
   }

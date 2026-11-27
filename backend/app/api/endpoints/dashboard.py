@@ -18,7 +18,7 @@ from app.schemas.dashboard_schema import (
     ClosureSlaMetrics,
 )
 from app.repositories import dashboard_repository, user_repository, ticket_repository
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, is_global_viewer, is_admin, is_gm, is_watcher, is_dept_manager
 from app.schemas.user_schema import UserResponse as UserSchema
 
 router = APIRouter()
@@ -26,23 +26,13 @@ router = APIRouter()
 
 def _resolve_department_ids(db: Session, current_user: UserSchema) -> Optional[List[int]]:
     """
-    Department scope for managers/supervisors from user_departments (authoritative).
-    Admins and other roles see unscoped metrics (None).
+    Global monitoring roles (Admin, General Manager, Watcher) see organization-wide metrics (None).
+    Department Managers and Agents are scoped to their own department_id.
     """
-    user_roles = user_repository.get_user_roles(db, current_user.id)
-    role_names = [r.name for r in user_roles]
-
-    if "admin" in role_names:
+    if is_global_viewer(current_user):
         return None
 
-    if "department-manager" in role_names or "department-supervisor" in role_names:
-        return [
-            ud.department_id
-            for ud in (current_user.user_departments or [])
-            if ud.department_id is not None
-        ]
-
-    return None
+    return [current_user.department_id] if getattr(current_user, "department_id", None) else []
 
 
 def _program_batch_kwargs(program_id: Optional[int], batch_id: Optional[int]) -> dict:
@@ -56,53 +46,44 @@ def _program_batch_kwargs(program_id: Optional[int], batch_id: Optional[int]) ->
 
 @router.get("/ticket-counts", response_model=DashboardTicketCounts)
 def get_dashboard_ticket_counts(
-    program_id: Optional[int] = Query(None, description="Filter by ticket creator's program"),
-    batch_id: Optional[int] = Query(None, description="Filter by ticket creator's batch"),
+    program_id: Optional[int] = Query(None),
+    batch_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserSchema = Depends(get_current_user)
 ):
     """
-    Get ticket counts by status using SQL aggregates.
-    Much faster than fetching all tickets (~50ms vs ~15s).
-    Role-aware: admin sees all, manager/supervisor sees their departments,
-    agent sees their categories+batches, candidate sees own tickets.
+    Role-aware dashboard ticket counts:
+    - Admin, General Manager, Watcher: organization-wide totals.
+    - Department Manager: their assigned department.
+    - Agent: assigned / department / initial triage queue.
     """
-    user_roles = user_repository.get_user_roles(db, current_user.id)
-    role_names = [r.name for r in user_roles]
-
     pb = _program_batch_kwargs(program_id, batch_id)
-    department_ids = _resolve_department_ids(db, current_user)
-    if department_ids is not None:
+    if is_global_viewer(current_user):
+        return dashboard_repository.get_dashboard_ticket_counts(db, **pb)
+
+    if is_dept_manager(current_user):
+        department_ids = (
+            [current_user.department_id]
+            if getattr(current_user, "department_id", None)
+            else []
+        )
         return dashboard_repository.get_dashboard_ticket_counts(
             db, department_ids=department_ids, **pb
         )
 
-    # Admin sees all
-    if "admin" in role_names:
-        return dashboard_repository.get_dashboard_ticket_counts(db, **pb)
-
-    # Agent
-    if "agent" in role_names:
-        return dashboard_repository.get_dashboard_ticket_counts(
-            db, agent_id=current_user.id, **pb
-        )
-
-    # Candidate / regular user
     return dashboard_repository.get_dashboard_ticket_counts(
-        db, user_id=current_user.id, **pb
+        db, agent_id=current_user.id, **pb
     )
 
 
 @router.get("/overview", response_model=DashboardOverviewResponse)
 async def get_dashboard_overview(
     db: Session = Depends(get_db),
-    # current_user: UserSchema = Depends(get_current_user)
+    current_user: UserSchema = Depends(get_current_user)
 ):
-    """
-    Get dashboard overview with all metrics including resolution time
-    """
-    # if current_user.role.name.lower() != 'admin':
-    #     raise HTTPException(status_code=403, detail="Only admin users can access dashboard data")
+    """Organization-wide dashboard overview (Admin, General Manager, Watcher)."""
+    if not is_global_viewer(current_user):
+        raise HTTPException(status_code=403, detail="Only Admin, General Manager, or Watcher can access organization-wide dashboard data")
     
     return {
         "metrics": await dashboard_repository.get_ticket_metrics(db),
@@ -115,41 +96,38 @@ async def get_dashboard_overview(
 @router.get("/departments", response_model=List[DepartmentMetrics])
 async def get_department_metrics(
     db: Session = Depends(get_db),
-    # current_user: UserSchema = Depends(get_current_user)
+    current_user: UserSchema = Depends(get_current_user)
 ):
-    """
-    Get ticket metrics grouped by department
-    """
-    # if current_user.role.name.lower() != 'admin':
-    #     raise HTTPException(status_code=403, detail="Only admin users can access dashboard data")
+    """Get ticket metrics grouped by department (Admin, General Manager, Watcher)."""
+    if not is_global_viewer(current_user):
+        raise HTTPException(status_code=403, detail="Only Admin, General Manager, or Watcher can access department metrics")
     
     return await dashboard_repository.get_department_metrics(db)
 
 @router.get("/categories", response_model=List[CategoryMetrics])
 async def get_category_metrics(
     db: Session = Depends(get_db),
-    # current_user: UserSchema = Depends(get_current_user)
+    current_user: UserSchema = Depends(get_current_user)
 ):
-    """
-    Get ticket metrics grouped by category
-    """
-    # if current_user.role.name.lower() != 'admin':
-    #     raise HTTPException(status_code=403, detail="Only admin users can access dashboard data")
+    """Get ticket metrics grouped by category (Admin, General Manager, Watcher)."""
+    if not is_global_viewer(current_user):
+        raise HTTPException(status_code=403, detail="Only Admin, General Manager, or Watcher can access category metrics")
     
     return await dashboard_repository.get_category_metrics(db)
 
 @router.get("/agents", response_model=List[AgentMetrics])
 async def get_agent_metrics(
     db: Session = Depends(get_db),
-    # current_user: UserSchema = Depends(get_current_user)
+    current_user: UserSchema = Depends(get_current_user)
 ):
-    """
-    Get ticket metrics grouped by agent
-    """
-    # if current_user.role.name.lower() != 'admin':
-    #     raise HTTPException(status_code=403, detail="Only admin users can access dashboard data")
-    
-    return await dashboard_repository.get_agent_metrics(db)
+    """Get ticket metrics grouped by agent (Admin, General Manager, Watcher; dept-scoped for Dept Manager)."""
+    if is_global_viewer(current_user):
+        return await dashboard_repository.get_agent_metrics(db)
+    if is_dept_manager(current_user):
+        return await dashboard_repository.get_agent_metrics(
+            db, department_id=getattr(current_user, "department_id", None)
+        )
+    raise HTTPException(status_code=403, detail="Not authorized to access agent workload metrics")
 
 @router.get("/resolution-time", response_model=ResolutionTimeMetrics)
 async def get_resolution_time_metrics(
@@ -310,11 +288,11 @@ def get_priority_metrics(
     Filtered by department for managers/supervisors
     """
     # Check if user is internal
-    allowed_roles = ['agent', 'department-manager', 'department-supervisor', 'admin']
+    allowed_roles = ['agent', 'department-manager', 'general-manager', 'watcher', 'admin']
     if current_user.role.name not in allowed_roles:
         raise HTTPException(
             status_code=403,
-            detail="Only internal users can view priority metrics"
+            detail="Only authorized enterprise users can view priority metrics"
         )
     
     # Validate date formats
@@ -351,11 +329,11 @@ def get_agent_priority_metrics(
     Filtered by department for managers/supervisors
     """
     # Check if user is internal
-    allowed_roles = ['agent', 'department-manager', 'department-supervisor', 'admin']
+    allowed_roles = ['agent', 'department-manager', 'general-manager', 'watcher', 'admin']
     if current_user.role.name not in allowed_roles:
         raise HTTPException(
             status_code=403,
-            detail="Only internal users can view priority metrics"
+            detail="Only authorized enterprise users can view priority metrics"
         )
     
     # Validate date formats
@@ -389,11 +367,11 @@ async def get_closure_sla_metrics(
     Closure / resolution SLA health for active tickets (open + in-progress).
     72h scheme for standard categories; 120h scheme for Academic Affairs (TAT >= 120h).
     """
-    allowed_roles = ['department-manager', 'department-supervisor', 'admin']
+    allowed_roles = ['department-manager', 'general-manager', 'watcher', 'admin']
     if current_user.role.name not in allowed_roles:
         raise HTTPException(
             status_code=403,
-            detail="Only managers, supervisors, and admins can view closure SLA metrics",
+            detail="Only managers, GMs, watchers, and admins can view closure SLA metrics",
         )
 
     department_ids = _resolve_department_ids(db, current_user)

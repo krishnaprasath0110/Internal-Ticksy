@@ -104,6 +104,25 @@ const ClosureSlaHealth = ({ programId = '', batchId = '' }) => {
 
   if (!metrics) return null;
 
+  const thresholds = metrics.thresholds || {};
+  const lowMax = thresholds.low_max ?? 20;
+  const medMax = thresholds.medium_max ?? 45;
+  const highMax = thresholds.high_max ?? 70;
+
+  const dynamicSections = [
+    {
+      key: 'resolution_72h',
+      title: `Active Ticket Aging & SLA (${highMax} Hours Limit)`,
+      subtitle: `Tickets beyond ${highMax}h are marked Overdue — never auto-closed (editable in Admin SLA & Settings)`,
+      buckets: [
+        { key: 'low', label: 'Low', description: `0–${lowMax} hours from ticket creation`, color: '#22c55e', bgColor: '#ecfdf5' },
+        { key: 'medium', label: 'Medium', description: `${lowMax}–${medMax} hours from ticket creation`, color: '#d97706', bgColor: '#fffbeb' },
+        { key: 'high', label: 'High', description: `${medMax}–${highMax} hours from ticket creation`, color: '#f97316', bgColor: '#fff7ed' },
+        { key: 'breached', label: 'Overdue / Breached', description: `Over ${highMax} hours (Overdue — no auto-close)`, color: '#dc2626', bgColor: '#fef2f2' },
+      ],
+    },
+  ];
+
   const SlaBucketCard = ({ label, count, percentage, color, bgColor, description, onClick }) => (
     <Box
       onClick={onClick}
@@ -160,19 +179,19 @@ const ClosureSlaHealth = ({ programId = '', batchId = '' }) => {
               SLA Health
             </Typography>
             <Typography variant="body2" sx={{ color: isDarkMode ? 'rgba(255,255,255,0.6)' : '#6b7280', mt: 0.5 }}>
-              Active tickets approaching or past closure SLA based on category TAT breach limit
+              Active tickets tracked against Admin-configured aging thresholds
             </Typography>
           </Box>
 
           <Grid container spacing={4}>
-            {SLA_SECTIONS.map((section) => {
+            {dynamicSections.map((section) => {
               const sectionData = metrics[section.key] || {};
               const total = sectionData.total || 0;
               const approaching = (sectionData.high || 0);
               const breached = sectionData.breached || 0;
 
               return (
-                <Grid item xs={12} lg={6} key={section.key}>
+                <Grid item xs={12} key={section.key}>
                   <Box
                     sx={{
                       p: 2.5,

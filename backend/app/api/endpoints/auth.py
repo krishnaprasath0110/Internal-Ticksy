@@ -44,7 +44,7 @@ async def login(login_data: LoginRequest, db: Session = Depends(get_db)):
     # Authenticate user with department information loaded
     user = db.query(User).filter(User.email == login_data.email).options(
         joinedload(User.role),
-        joinedload(User.user_departments).joinedload(User.user_departments.property.mapper.class_.department)
+        joinedload(User.department)
     ).first()
     
     if not user:
@@ -76,23 +76,13 @@ async def login(login_data: LoginRequest, db: Session = Depends(get_db)):
         expires_delta=access_token_expires
     )
     
-    # Format department information
+    # Format department information (kept as list for frontend compatibility)
     departments = []
-    for user_dept in user.user_departments:
-        if user_dept.department:
-            departments.append({
-                "id": user_dept.department.id,
-                "name": user_dept.department.name
-            })
-    
-    # Format category information
-    categories = []
-    for user_cat in user.user_categories:
-        if user_cat.category:
-            categories.append({
-                "id": user_cat.category.id,
-                "name": user_cat.category.name
-            })
+    if user.department:
+        departments.append({
+            "id": user.department.id,
+            "name": user.department.name
+        })
     
     return {
         "access_token": access_token,
@@ -102,8 +92,11 @@ async def login(login_data: LoginRequest, db: Session = Depends(get_db)):
             "email": user.email,
             "name": user.name,
             "role": user.role.name,
+            "department_id": user.department_id,
+            "team_id": user.team_id,
+            "is_initial_agent": bool(getattr(user, "is_initial_agent", False)),
             "user_departments": departments,
-            "user_categories": categories
+            "user_categories": []
         }
     }
 
@@ -116,7 +109,7 @@ async def login_form(form_data: OAuth2PasswordRequestForm = Depends(), db: Sessi
     # Authenticate user with department information loaded
     user = db.query(User).filter(User.email == form_data.username).options(
         joinedload(User.role),
-        joinedload(User.user_departments).joinedload(User.user_departments.property.mapper.class_.department)
+        joinedload(User.department)
     ).first()
     
     if not user:
@@ -150,12 +143,11 @@ async def login_form(form_data: OAuth2PasswordRequestForm = Depends(), db: Sessi
     
     # Format department information
     departments = []
-    for user_dept in user.user_departments:
-        if user_dept.department:
-            departments.append({
-                "id": user_dept.department.id,
-                "name": user_dept.department.name
-            })
+    if user.department:
+        departments.append({
+            "id": user.department.id,
+            "name": user.department.name
+        })
     
     return {
         "access_token": access_token,
@@ -165,6 +157,7 @@ async def login_form(form_data: OAuth2PasswordRequestForm = Depends(), db: Sessi
             "email": user.email,
             "name": user.name,
             "role": user.role.name,
+            "department_id": user.department_id,
             "user_departments": departments
         }
     }
@@ -204,8 +197,7 @@ async def moodle_sso(
         # Check if user exists with all related data loaded
         user = db.query(User).filter(User.email == email).options(
             joinedload(User.role),
-            joinedload(User.user_departments).joinedload(User.user_departments.property.mapper.class_.department),
-            joinedload(User.user_categories).joinedload(User.user_categories.property.mapper.class_.category)
+            joinedload(User.department)
         ).first()
         
         if not user:
@@ -238,21 +230,14 @@ async def moodle_sso(
         
         # Format department information
         departments = []
-        for user_dept in user.user_departments:
-            if user_dept.department:
-                departments.append({
-                    "id": user_dept.department.id,
-                    "name": user_dept.department.name
-                })
+        if user.department:
+            departments.append({
+                "id": user.department.id,
+                "name": user.department.name
+            })
         
         # Format category information
         categories = []
-        for user_cat in user.user_categories:
-            if user_cat.category:
-                categories.append({
-                    "id": user_cat.category.id,
-                    "name": user_cat.category.name
-                })
         
         # Create auth response data
         auth_data = {
@@ -267,6 +252,9 @@ async def moodle_sso(
                     "name": user.role.name,
                     "description": user.role.description
                 },
+                "department_id": user.department_id,
+                "team_id": user.team_id,
+                "is_delegated_admin": bool(getattr(user, "is_delegated_admin", False)),
                 "departments": departments,
                 "categories": categories
             }
@@ -326,8 +314,7 @@ async def email_auto_login(
         # Get user from database
         user = db.query(User).filter(User.email == email).options(
             joinedload(User.role),
-            joinedload(User.user_departments).joinedload(User.user_departments.property.mapper.class_.department),
-            joinedload(User.user_categories).joinedload(User.user_categories.property.mapper.class_.category)
+            joinedload(User.department)
         ).first()
         
         if not user:
@@ -353,21 +340,14 @@ async def email_auto_login(
         
         # Format department information
         departments = []
-        for user_dept in user.user_departments:
-            if user_dept.department:
-                departments.append({
-                    "id": user_dept.department.id,
-                    "name": user_dept.department.name
-                })
+        if user.department:
+            departments.append({
+                "id": user.department.id,
+                "name": user.department.name
+            })
         
         # Format category information
         categories = []
-        for user_cat in user.user_categories:
-            if user_cat.category:
-                categories.append({
-                    "id": user_cat.category.id,
-                    "name": user_cat.category.name
-                })
         
         # Create auth data for frontend
         auth_data = {
@@ -382,6 +362,9 @@ async def email_auto_login(
                     "name": user.role.name,
                     "description": user.role.description
                 },
+                "department_id": user.department_id,
+                "team_id": user.team_id,
+                "is_delegated_admin": bool(getattr(user, "is_delegated_admin", False)),
                 "departments": departments,
                 "categories": categories
             },

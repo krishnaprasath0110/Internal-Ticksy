@@ -65,20 +65,95 @@ async def get_current_active_user(current_user = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="Inactive user")
     return current_user
 
-def get_current_admin(current_user = Depends(get_current_user)):
-    if current_user.role.name != "admin":
+ROLE_ADMIN = "admin"
+ROLE_GM = "general-manager"
+ROLE_DEPT_MANAGER = "department-manager"
+ROLE_WATCHER = "watcher"
+ROLE_AGENT = "agent"
+
+
+def _role_name(user) -> str:
+    if not user or not getattr(user, "role", None):
+        return ""
+    return (user.role.name or "").lower()
+
+
+def is_admin(user) -> bool:
+    return _role_name(user) == ROLE_ADMIN
+
+
+def is_gm(user) -> bool:
+    return _role_name(user) == ROLE_GM
+
+
+def is_dept_manager(user) -> bool:
+    return _role_name(user) == ROLE_DEPT_MANAGER
+
+
+def is_watcher(user) -> bool:
+    return _role_name(user) == ROLE_WATCHER
+
+
+def is_global_viewer(user) -> bool:
+    """Admin, General Manager, and Watcher have global visibility across all departments."""
+    return _role_name(user) in (ROLE_ADMIN, ROLE_GM, ROLE_WATCHER)
+
+
+def can_reassign_cross_dept(user) -> bool:
+    """Only Admin and General Manager can reassign tickets across departments."""
+    return _role_name(user) in (ROLE_ADMIN, ROLE_GM)
+
+
+def is_admin_or_delegated(user) -> bool:
+    """Strict Admin check (delegated admin removed in enterprise RBAC)."""
+    return is_admin(user)
+
+
+def require_admin(current_user=Depends(get_current_user)):
+    """Strictly require Admin role."""
+    if not is_admin(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to perform this action"
+            detail="Administrator privileges required for this operation",
         )
     return current_user
 
-def get_current_agent(current_user = Depends(get_current_user)):
-    allowed_roles = ["agent", "admin"]
-    if current_user.role.name not in allowed_roles:
+
+def deny_watcher(current_user=Depends(get_current_user)):
+    """Enforce read-only access for Watcher across every mutating route."""
+    if is_watcher(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to perform this action"
+            detail="Watcher role has strictly read-only access",
+        )
+    return current_user
+
+
+def require_roles(*allowed_roles: str):
+    """Dependency factory enforcing backend RBAC roles."""
+    allowed = {r.lower() for r in allowed_roles}
+
+    def _checker(current_user=Depends(get_current_user)):
+        if _role_name(current_user) not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to perform this operation",
+            )
+        return current_user
+
+    return _checker
+
+
+# Backwards-compatible aliases
+get_primary_admin = require_admin
+get_current_admin = require_admin
+
+
+def get_current_agent(current_user=Depends(get_current_user)):
+    if _role_name(current_user) not in (ROLE_AGENT, ROLE_ADMIN, ROLE_GM, ROLE_DEPT_MANAGER):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to perform this action",
         )
     return current_user
 

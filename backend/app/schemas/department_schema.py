@@ -1,14 +1,20 @@
 from pydantic import BaseModel
+from typing import Optional
 
 class DepartmentBase(BaseModel):
     name: str
-    description: str | None = None
+    code: Optional[str] = None
+    description: Optional[str] = None
+    is_active: bool = True
 
 class DepartmentCreate(DepartmentBase):
     pass
 
-class DepartmentUpdate(DepartmentBase):
-    pass
+class DepartmentUpdate(BaseModel):
+    name: Optional[str] = None
+    code: Optional[str] = None
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
 
 class DepartmentResponse(DepartmentBase):
     id: int

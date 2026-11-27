@@ -77,9 +77,14 @@ const getTicketById = async (ticketId) => {
   }
 }
 
-const reassignTicket = async (ticketId, categoryId) => {
+const reassignTicket = async (ticketId, categoryId, options = {}) => {
   try {
+    const params = {};
+    if (options.agentId) params.agent_id = Number(options.agentId);
+    if (options.reopen) params.reopen = true;
+    if (options.reason) params.reason = options.reason;
     const response = await api.put(`/tickets/${ticketId}/reassign/${categoryId}`, {}, {
+      params,
       headers: {
         ...getAuthHeader()
       }
@@ -137,19 +142,38 @@ const getAgentsByCategory = async (categoryId) => {
  * @param {number} agentId - The ID of the agent to assign
  * @returns {Promise<Object>} Updated ticket data
  */
-const assignTicketToAgent = async (ticketId, agentId) => {
+const assignTicketToAgent = async (ticketId, agentId, reopen = false) => {
   try {
-    const response = await api.put(`/tickets/${ticketId}/assign-agent/${agentId}`, {}, {
-      headers: {
-        ...getAuthHeader()
+    const response = await api.put(
+      `/tickets/${ticketId}/assign-agent/${agentId}`,
+      {},
+      {
+        params: reopen ? { reopen: true } : {},
+        headers: {
+          ...getAuthHeader()
+        }
       }
-    });
+    );
     return response.data;
   } catch (error) {
     console.error('Error in assignTicketToAgent:', error);
     throw error.response?.data || error;
   }
 }
+
+const reopenTicket = async (ticketId) => {
+  const response = await api.put(`/tickets/${ticketId}/reopen`, {}, {
+    headers: { ...getAuthHeader() }
+  });
+  return response.data;
+};
+
+const getTicketActivity = async (ticketId) => {
+  const response = await api.get(`/tickets/${ticketId}/activity`, {
+    headers: { ...getAuthHeader() }
+  });
+  return response.data;
+};
 
 /**
  * Get agent dashboard data including category-wise ticket breakdown
@@ -251,6 +275,54 @@ const getAgentFRT = async (filters = {}) => {
   }
 };
 
+const routeTicket = async (ticketId, payload) => {
+  try {
+    const response = await api.put(`/tickets/${ticketId}/route`, payload, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeader(),
+      },
+    });
+    return response.data;
+  } catch (error) {
+    console.error('Error in routeTicket:', error);
+    throw error.response?.data || error;
+  }
+};
+
+const resolveTicket = async (ticketId, closing_reason = '') => {
+  try {
+    const response = await api.post(
+      `/tickets/${ticketId}/resolve`,
+      { closing_reason: closing_reason || null },
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeader(),
+        },
+      }
+    );
+    return response.data;
+  } catch (error) {
+    console.error('Error in resolveTicket:', error);
+    throw error.response?.data || error;
+  }
+};
+
+const claimTicket = async (ticketId) => {
+  try {
+    const response = await api.post(`/tickets/${ticketId}/claim`, {}, {
+      headers: {
+        ...getAuthHeader(),
+      },
+    });
+    return response.data;
+  } catch (error) {
+    console.error('Error in claimTicket:', error);
+    throw error.response?.data || error;
+  }
+};
+
 export const ticketService = {
   createTicket,
   getTickets,
@@ -258,10 +330,15 @@ export const ticketService = {
   getTicketById,
   updateTicketStatus,
   reassignTicket,
+  routeTicket,
+  resolveTicket,
+  claimTicket,
   updateTicket,
   getAgentDashboard,
   getAgentsByCategory,
   assignTicketToAgent,
+  reopenTicket,
+  getTicketActivity,
   updateTicketPriority,
   updateTicketIssueClassification,
   getOverallFRT,

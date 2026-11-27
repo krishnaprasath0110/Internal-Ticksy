@@ -1,7 +1,7 @@
 from datetime import datetime
 from pydantic import BaseModel, Field
 from app.schemas.user_schema import UserResponse
-from typing import List
+from typing import List, Optional
 
 class ThreadBase(BaseModel):
     message: str
@@ -17,7 +17,7 @@ class ThreadResponse(ThreadBase):
     """Response model includes all fields including ids and user data"""
     id: int
     ticket_id: int
-    user: UserResponse  # Changed from user_id to include full user data
+    user: Optional[UserResponse] = None
 
     class Config:
         from_attributes = True

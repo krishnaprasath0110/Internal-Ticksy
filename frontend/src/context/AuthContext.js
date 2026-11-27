@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { handleSSOToken } from '../services/auth';
+import api from '../services/api';
 
 const AuthContext = createContext(null);
 
@@ -32,6 +33,15 @@ export const AuthProvider = ({ children }) => {
       if (storedUser && token) {
         setUser(JSON.parse(storedUser));
         setIsAuthenticated(true);
+        // Refresh profile silently so granted/revoked delegated admin powers take effect on reload
+        api.get('/auth/me')
+          .then((res) => {
+            if (res?.data) {
+              localStorage.setItem('user', JSON.stringify(res.data));
+              setUser(res.data);
+            }
+          })
+          .catch(() => {});
       }
     }
     setLoading(false);

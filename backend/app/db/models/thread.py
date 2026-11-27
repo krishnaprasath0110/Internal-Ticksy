@@ -8,7 +8,7 @@ class Thread(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     ticket_id = Column(Integer, ForeignKey("tickets.id"), nullable=False)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     message = Column(String, nullable=False)
     attachments = Column(JSON, nullable=True, default=list)
     is_system = Column(Boolean, nullable=False, default=False, server_default="false")

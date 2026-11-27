@@ -1,27 +1,165 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Form, File, UploadFile, Query
 from sqlalchemy.orm import Session
 from app.db.session import get_db
-from app.schemas.ticket_schema import TicketResponse, TicketCreate, TicketCreateResponse, TicketStatusUpdate, TicketPriorityUpdate, TicketIssueClassificationUpdate, PaginatedTicketResponse
-from app.repositories import ticket_repository
+from app.schemas.ticket_schema import (
+    TicketResponse,
+    TicketCreate,
+    TicketCreateResponse,
+    TicketStatusUpdate,
+    TicketPriorityUpdate,
+    TicketIssueClassificationUpdate,
+    TicketRouteRequest,
+    TicketResolveRequest,
+    PaginatedTicketResponse,
+)
+from app.repositories import ticket_repository, thread_repository, user_repository
 from app.schemas.user_schema import UserResponse
-from app.core.auth import get_current_user
-from app.repositories import thread_repository, user_repository
+from app.core.auth import (
+    get_current_user,
+    is_admin,
+    is_gm,
+    is_dept_manager,
+    is_watcher,
+    is_global_viewer,
+    can_reassign_cross_dept,
+    deny_watcher,
+)
 from app.schemas.thread_schema import ThreadResponse, ThreadCreate
-from typing import List, Optional
+from typing import List, Optional, Dict
 from app.services.email_service import email_service
 from app.services.s3_service import s3_service
 from app.db.models.ticket import Ticket
 from app.db.models.user import User
 from app.db.models.category import Category
-from app.repositories import category_repository
-from typing import Dict
 from app.db.models.status import Status
-from app.services.auto_response_service import generate_auto_response
 import threading
 import logging
 import asyncio
 
 router = APIRouter()
+
+
+def _ensure_ticket_access(ticket: Dict, current_user) -> None:
+    """Ensure caller has read visibility: Global Viewer, creator/assignee, Stage 1 Initial Group, or target department."""
+    if is_global_viewer(current_user):
+        return
+    creator_id = ticket.get("created_by", {}).get("id") if isinstance(ticket.get("created_by"), dict) else None
+    assignee_id = ticket.get("assigned_to", {}).get("id") if isinstance(ticket.get("assigned_to"), dict) else None
+    if current_user.id in (creator_id, assignee_id):
+        return
+    if ticket.get("routing_stage") == "initial_triage" and bool(getattr(current_user, "is_initial_agent", False)):
+        return
+    role_name = getattr(getattr(current_user, "role", None), "name", "")
+    if (
+        role_name in ("agent", "department-manager")
+        and current_user.department_id
+        and ticket.get("department_id") == current_user.department_id
+    ):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Not authorized to access this ticket",
+    )
+
+
+def _ensure_resolver_access(ticket: Dict, current_user) -> None:
+    """Ensure caller is authorized to resolve/update ticket status (Watcher blocked; GM limited to reassignment)."""
+    if is_watcher(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Watcher role has read-only access")
+    if is_admin(current_user):
+        return
+    role_name = getattr(getattr(current_user, "role", None), "name", "")
+    if role_name == "general-manager":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="General Manager can monitor and reassign tickets, not close/edit ticket statuses directly",
+        )
+    if role_name not in ("agent", "department-manager"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only agents, department managers, or admins can modify this ticket",
+        )
+    if ticket.get("routing_stage") == "initial_triage" and bool(getattr(current_user, "is_initial_agent", False)):
+        return
+    assignee_id = ticket.get("assigned_to", {}).get("id") if isinstance(ticket.get("assigned_to"), dict) else None
+    if current_user.id == assignee_id:
+        return
+    if current_user.department_id and ticket.get("department_id") == current_user.department_id:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only resolvers in the ticket's target department or Initial Support Group can perform this action",
+    )
+
+
+def _ensure_reassign_scope(
+    current_user,
+    ticket: Dict,
+    target_department_id: Optional[int],
+    assignee: Optional[User] = None,
+) -> None:
+    """
+    Enterprise reassignment & escalation authorization:
+    - Watcher: 403 always.
+    - Admin & General Manager (`can_reassign_cross_dept`): unrestricted across departments & agents.
+    - Stage 1 Initial Group agent on a ticket in `initial_triage`: may escalate to ANY target department (+ optional matching agent).
+    - Department Manager: restricted strictly within their own `current_user.department_id`.
+    - Regular Agent: 403 always (cannot assign/reassign tickets).
+    """
+    if is_watcher(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Watcher role has read-only access")
+    if can_reassign_cross_dept(current_user):
+        return
+
+    is_stage1_initial = (
+        ticket.get("routing_stage") == "initial_triage"
+        and bool(getattr(current_user, "is_initial_agent", False))
+    )
+    if is_stage1_initial:
+        if assignee is not None and target_department_id is not None and assignee.department_id != target_department_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected agent does not belong to target department",
+            )
+        return
+
+    if not is_dept_manager(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Department Managers, General Managers, and Admins can assign or reassign tickets",
+        )
+
+    user_dept_id = getattr(current_user, "department_id", None)
+    if not user_dept_id or ticket.get("department_id") != user_dept_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Admin or General Manager can reassign tickets outside your department",
+        )
+    if target_department_id is not None and target_department_id != user_dept_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Admin or General Manager can move tickets to another department",
+        )
+    if assignee is not None and assignee.department_id != user_dept_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot assign tickets to an agent in another department",
+        )
+
+
+def _ensure_agent_query_allowed(agent_id: int, current_user, db: Session) -> None:
+    """Prevent users from querying tickets of agents outside their authorized scope."""
+    if is_global_viewer(current_user) or current_user.id == agent_id:
+        return
+    if is_dept_manager(current_user):
+        target = user_repository.get_user_by_id(db, agent_id)
+        if target and current_user.department_id and target.department_id == current_user.department_id:
+            return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Not authorized to view another user's ticket queue",
+    )
+
 
 # CREATE Operations
 @router.post('/', response_model=TicketCreateResponse, status_code=status.HTTP_201_CREATED)
@@ -29,232 +167,148 @@ async def create_ticket(
     background_tasks: BackgroundTasks,
     title: str = Form(...),
     description: str = Form(...),
-    category_id: int = Form(...),
+    category_id: Optional[int] = Form(None),
+    department_id: Optional[int] = Form(None),
+    team_id: Optional[int] = Form(None),
     status_id: int = Form(1),
-    email_message_id: Optional[str] = Form(None),
-    attachments: List[UploadFile] = File(None),  # Expecting files to be uploaded here
-    current_user: UserResponse = Depends(get_current_user),
+    attachments: List[UploadFile] = File(None),
+    current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db)
 ):
-    if current_user.role.name == "candidate":
+    if is_gm(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Student accounts can no longer create tickets"
+            detail="General Manager is for monitoring and ticket reassignment",
         )
 
-    # Create ticket in database first (without attachments)
     ticket = TicketCreate(
         title=title,
         description=description,
         category_id=category_id,
+        department_id=department_id,
+        team_id=team_id,
         status_id=status_id,
-        email_message_id=email_message_id
     )
-
     db_ticket = ticket_repository.create_ticket(ticket, current_user.id, db)
 
-    # Check if attachments are provided and upload them to S3
-    s3_urls = []
     if attachments:
-        s3_urls = await s3_service.upload_files(attachments, db_ticket['id'], 'new')  # Upload to S3 and get URLs
+        s3_urls = await s3_service.upload_files(attachments, db_ticket['id'], 'new')
+        if s3_urls:
+            db_ticket = ticket_repository.update_ticket_attachments(db_ticket['id'], s3_urls, db)
 
-        # Update ticket with S3 URLs
-        db_ticket = ticket_repository.update_ticket_attachments(db_ticket['id'], s3_urls, db)
-
-    # Function to handle all background processes
-    def handle_background_processes(ticket_id, ticket_title, ticket_description, creator_name, creator_email, category_agents=None):
-        try:
-            # Generate AI auto-response
-            generate_auto_response(ticket_id, ticket_title, ticket_description)
-            
-            # Send email notifications to all agents in the category
-            if category_agents and len(category_agents) > 0:
-                # Create a new event loop for async operations in this thread
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                
-                # Send emails to all agents
-                for agent in category_agents:
-                    loop.run_until_complete(
-                        email_service.send_ticket_creation_notification(
-                            background_tasks=None,  # No background tasks in this context
-                            ticket_id=ticket_id,
-                            title=ticket_title,
-                            description=ticket_description,
-                            creator_name=creator_name,
-                            creator_email=creator_email,
-                            agent_name=agent['name'],
-                            agent_email=agent['email']
-                        )
-                    )
-                loop.close()
-        except Exception as e:
-            logging.error(f"Error in background processes for ticket {ticket_id}: {str(e)}")
-    
-    # Start background thread for non-essential operations
-    # Get agents based on batch and category (already filtered in format_ticket)
-    category_agents = db_ticket.get('category_agents', [])
-    
-    # Log detailed information about the agents who will receive notifications
-    if category_agents:
-        agent_info = [f"{agent['name']} <{agent['email']}>" for agent in category_agents]
-        logging.info(f"📧 Sending email notifications to {len(agent_info)} agents: {', '.join(agent_info)}")
+    if db_ticket.get("routing_stage") == "initial_triage":
+        initial_agents = ticket_repository.get_initial_group_agents(db)
+        seen = set()
+        for init_agent in initial_agents:
+            addr = (init_agent.email or "").strip().lower()
+            if not addr or addr in seen:
+                continue
+            seen.add(addr)
+            background_tasks.add_task(
+                email_service.send_ticket_assignment_email,
+                ticket_id=db_ticket["id"],
+                title=db_ticket.get("title", ""),
+                description=db_ticket.get("description", ""),
+                agent_name=init_agent.name or "Initial Agent",
+                agent_email=init_agent.email,
+                department_name="Initial Support Group",
+                sender_info=f"{current_user.name} <{current_user.email}>",
+                assigned_by=current_user.name,
+                is_queue_broadcast=True,
+            )
     else:
-        logging.warning("⚠️ No agents found for batch + category. No notifications will be sent.")
-    
-    # Start the background thread for sending emails
-    threading.Thread(
-        target=handle_background_processes,
-        args=(
-            db_ticket['id'],
-            db_ticket['title'],
-            db_ticket['description'],
-            current_user.name,
-            current_user.email,
-            category_agents  # This now contains only batch-specific agents
-        ),
-        daemon=True  # Make thread a daemon so it doesn't block application shutdown
-    ).start()
+        _queue_assignment_emails(background_tasks, db_ticket, current_user.name)
 
-    # Return ticket immediately without waiting for background processes
     return db_ticket
 
-# READ Operation
+
+# READ Operations
 @router.get('/', response_model=List[TicketResponse])
 async def get_my_tickets(
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
     department_id: Optional[int] = None,
+    team_id: Optional[int] = None,
     category_id: Optional[int] = None,
-    agent_id: Optional[int] = None,  # Filter by agent (for agent-wise resolution metrics)
-    resolution_time_range: Optional[str] = None,  # "8h", "24h", "48h", "beyond_48h" (for closed tickets)
-    ageing: Optional[str] = None,  # "24h", "48h", "beyond_48h" (for open tickets - age since creation)
-    priority: Optional[str] = None,  # Filter by priority: "high", "medium", "low"
-    status: Optional[str] = None,  # Filter by status: "Open", "In Progress", "Closed", "Not Applicable"
-    delayed: Optional[str] = None,  # Filter delayed tickets: "true"
+    agent_id: Optional[int] = None,
+    routing_stage: Optional[str] = None,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    delayed: Optional[str] = None,
+    scope: Optional[str] = "all",
     skip: int = 0,
-    limit: int = 3000
+    limit: int = 3000,
 ):
-    
-    user_roles = user_repository.get_user_roles(db, current_user.id)
-    role_names = [r.name for r in user_roles]
-    
-    # If agent_id is provided, get tickets visible to that agent
     if agent_id:
+        _ensure_agent_query_allowed(agent_id, current_user, db)
         return ticket_repository.get_tickets_by_agent_categories(
             agent_id=agent_id,
             db=db,
+            department_id=department_id,
+            team_id=team_id,
+            category_id=category_id,
+            routing_stage=routing_stage,
             skip=skip,
             limit=limit,
             resolution_time_range=resolution_time_range,
             ageing=ageing,
             priority=priority,
             status=status,
-            delayed=delayed
+            delayed=delayed,
+            scope=scope,
         )
 
-    # Admin can see all tickets
-    if "admin" in role_names:
-        query = ticket_repository.get_filtered_tickets(
+    if is_dept_manager(current_user) and department_id and current_user.department_id and department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view another department's tickets",
+        )
+
+    if is_global_viewer(current_user) and scope in (None, "all"):
+        return ticket_repository.get_filtered_tickets(
             db=db,
             department_id=department_id,
+            team_id=team_id,
             category_id=category_id,
+            routing_stage=routing_stage,
             resolution_time_range=resolution_time_range,
             ageing=ageing,
             priority=priority,
             status=status,
             delayed=delayed,
-            skip=skip,
-            limit=limit
-        )
-        return query
-
-    # Department Manager
-    dept_manager_depts = [
-        getattr(role, 'department_id', None) 
-        for role in user_roles 
-        if role.name == "department-manager" and hasattr(role, 'department_id')
-    ]
-    if dept_manager_depts:
-        if department_id and department_id not in dept_manager_depts:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not authorized to view this department's tickets"
-            )
-        query = ticket_repository.get_filtered_tickets(
-            db=db,
-            department_ids=dept_manager_depts if not department_id else [department_id],
-            category_id=category_id,
-            resolution_time_range=resolution_time_range,
-            ageing=ageing,
-            priority=priority,
-            status=status,
-            delayed=delayed,
-            skip=skip,
-            limit=limit
-        )
-        return query
-
-    # Department Supervisor - behave exactly like department managers
-    dept_supervisor_depts = [
-        getattr(role, 'department_id', None) 
-        for role in user_roles 
-        if role.name == "department-supervisor" and hasattr(role, 'department_id')
-    ]
-    if dept_supervisor_depts:
-        if department_id and department_id not in dept_supervisor_depts:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not authorized to view this department's tickets"
-            )
-        query = ticket_repository.get_filtered_tickets(
-            db=db,
-            department_ids=dept_supervisor_depts if not department_id else [department_id],
-            category_id=category_id,
-            resolution_time_range=resolution_time_range,
-            ageing=ageing,
-            priority=priority,
-            status=status,
-            delayed=delayed,
-            skip=skip,
-            limit=limit
-        )
-        return query
-
-    # Agent - show tickets from their assigned categories
-    if "agent" in role_names:
-        return ticket_repository.get_tickets_by_agent_categories(
-            agent_id=current_user.id,
-            db=db,
             skip=skip,
             limit=limit,
-            resolution_time_range=resolution_time_range,
-            ageing=ageing,
-            priority=priority,
-            status=status,
-            delayed=delayed
         )
 
-    # Regular user (candidate) - show tickets they created with filter support
-    return ticket_repository.get_tickets_by_user(
-        current_user.id, 
-        db, 
-        skip=skip, 
+    return ticket_repository.get_tickets_by_agent_categories(
+        agent_id=current_user.id,
+        db=db,
+        department_id=department_id,
+        team_id=team_id,
+        category_id=category_id,
+        routing_stage=routing_stage,
+        skip=skip,
         limit=limit,
         resolution_time_range=resolution_time_range,
         ageing=ageing,
         priority=priority,
         status=status,
-        delayed=delayed
+        delayed=delayed,
+        scope=scope,
     )
+
 
 @router.get('/paginated', response_model=PaginatedTicketResponse)
 async def get_tickets_paginated(
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
     department_id: Optional[int] = None,
+    team_id: Optional[int] = None,
     category_id: Optional[int] = None,
     agent_id: Optional[int] = None,
+    routing_stage: Optional[str] = None,
     resolution_time_range: Optional[str] = None,
     ageing: Optional[str] = None,
     frt_bucket: Optional[str] = None,
@@ -263,168 +317,87 @@ async def get_tickets_paginated(
     status: Optional[str] = None,
     delayed: Optional[str] = None,
     search: Optional[str] = None,
-    batch_id: Optional[int] = None,
-    program_id: Optional[int] = None,
-    university_id: Optional[int] = None,
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
+    include_archived: Optional[bool] = False,
+    archived_only: Optional[bool] = False,
+    scope: Optional[str] = "all",
     page: int = 1,
-    page_size: int = 20
+    page_size: int = 20,
 ):
-    """
-    Get tickets with server-side pagination.
-    Returns {tickets, total, page, page_size, total_pages}
-    """
-    user_roles = user_repository.get_user_roles(db, current_user.id)
-    role_names = [r.name for r in user_roles]
-
     common_params = dict(
         resolution_time_range=resolution_time_range,
         ageing=ageing,
         frt_bucket=frt_bucket,
         closure_sla=closure_sla,
+        include_archived=bool(include_archived),
+        archived_only=bool(archived_only),
         priority=priority,
         status=status,
         delayed=delayed,
         search=search,
+        routing_stage=routing_stage,
         page=page,
         page_size=page_size,
     )
 
-    # If agent_id is provided, get tickets visible to that agent
     if agent_id:
+        _ensure_agent_query_allowed(agent_id, current_user, db)
         return ticket_repository.get_tickets_by_agent_categories_paginated(
             agent_id=agent_id,
             db=db,
-            batch_id=batch_id,
-            program_id=program_id,
-            university_id=university_id,
-            start_date=start_date,
-            end_date=end_date,
-            **common_params
+            department_id=department_id,
+            team_id=team_id,
+            category_id=category_id,
+            scope=scope,
+            **common_params,
         )
 
-    # Admin can see all tickets
-    if "admin" in role_names:
+    if is_dept_manager(current_user) and department_id and current_user.department_id and department_id != current_user.department_id:
+        raise HTTPException(status_code=403, detail="Not authorized to view this department's tickets")
+
+    if is_global_viewer(current_user):
+        if scope in ("my_requests", "assigned_to_me", "department_queue", "initial_triage"):
+            return ticket_repository.get_tickets_by_agent_categories_paginated(
+                agent_id=current_user.id,
+                db=db,
+                department_id=department_id,
+                team_id=team_id,
+                category_id=category_id,
+                scope=scope,
+                **common_params,
+            )
+        admin_params = dict(common_params)
+        if scope == "archived":
+            admin_params["archived_only"] = True
         return ticket_repository.get_filtered_tickets_paginated(
             db=db,
             department_id=department_id,
+            team_id=team_id,
             category_id=category_id,
-            batch_id=batch_id,
-            program_id=program_id,
-            university_id=university_id,
-            start_date=start_date,
-            end_date=end_date,
-            **common_params
+            **admin_params,
         )
 
-    # Department Manager
-    dept_manager_depts = [
-        getattr(role, 'department_id', None)
-        for role in user_roles
-        if role.name == "department-manager" and hasattr(role, 'department_id')
-    ]
-    if dept_manager_depts:
-        if department_id and department_id not in dept_manager_depts:
-            raise HTTPException(
-                status_code=403,
-                detail="Not authorized to view this department's tickets"
-            )
-        return ticket_repository.get_filtered_tickets_paginated(
-            db=db,
-            department_ids=dept_manager_depts if not department_id else [department_id],
-            category_id=category_id,
-            batch_id=batch_id,
-            program_id=program_id,
-            university_id=university_id,
-            start_date=start_date,
-            end_date=end_date,
-            **common_params
-        )
-
-    # Department Supervisor
-    dept_supervisor_depts = [
-        getattr(role, 'department_id', None)
-        for role in user_roles
-        if role.name == "department-supervisor" and hasattr(role, 'department_id')
-    ]
-    if dept_supervisor_depts:
-        if department_id and department_id not in dept_supervisor_depts:
-            raise HTTPException(
-                status_code=403,
-                detail="Not authorized to view this department's tickets"
-            )
-        return ticket_repository.get_filtered_tickets_paginated(
-            db=db,
-            department_ids=dept_supervisor_depts if not department_id else [department_id],
-            category_id=category_id,
-            batch_id=batch_id,
-            program_id=program_id,
-            university_id=university_id,
-            start_date=start_date,
-            end_date=end_date,
-            **common_params
-        )
-
-    # Agent - show tickets from their assigned categories
-    if "agent" in role_names:
-        return ticket_repository.get_tickets_by_agent_categories_paginated(
-            agent_id=current_user.id,
-            db=db,
-            batch_id=batch_id,
-            program_id=program_id,
-            university_id=university_id,
-            start_date=start_date,
-            end_date=end_date,
-            **common_params
-        )
-
-    # Regular user (candidate) — own tickets only
-    return ticket_repository.get_filtered_tickets_paginated(
+    return ticket_repository.get_tickets_by_agent_categories_paginated(
+        agent_id=current_user.id,
         db=db,
-        created_by=current_user.id,
+        department_id=department_id,
+        team_id=team_id,
         category_id=category_id,
-        batch_id=batch_id,
-        program_id=program_id,
-        university_id=university_id,
-        start_date=start_date,
-        end_date=end_date,
-        **common_params
+        scope=scope,
+        **common_params,
     )
 
 
 @router.get('/{ticket_id}', response_model=TicketResponse)
 async def get_ticket_by_id(
     ticket_id: int,
-    # current_user: UserResponse = Depends(get_current_user),
+    current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """
-    Get a ticket by ID.
-    - Admins can view any ticket
-    - Agents can view tickets assigned to them
-    - Users can view tickets they created
-    """
-    # Get ticket first
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
-    
-    # Check permissions
-    # user_roles = user_repository.get_user_roles(db, current_user.id)
-    # role_names = [r.name for r in user_roles]
-    
-    # is_admin = "admin" in role_names
-    # is_assigned_agent = ticket['assigned_to']['id'] == current_user.id if ticket.get('assigned_to') else False
-    # is_ticket_creator = ticket['created_by']['id'] == current_user.id
-    
-    # if not (is_admin or is_assigned_agent or is_ticket_creator):
-    #     raise HTTPException(
-    #         status_code=status.HTTP_403_FORBIDDEN,
-    #         detail="Not authorized to view this ticket"
-    #     )
-    
+    _ensure_ticket_access(ticket, current_user)
     return ticket
 
-# Thread Operations
+
 @router.post("/{ticket_id}/threads", response_model=ThreadResponse)
 async def create_thread(
     background_tasks: BackgroundTasks,
@@ -432,37 +405,26 @@ async def create_thread(
     message: str = Form(...),
     attachments: List[UploadFile] = File(None),
     db: Session = Depends(get_db),
-    current_user: UserResponse = Depends(get_current_user)
+    current_user: UserResponse = Depends(deny_watcher)
 ):
-    """Create a new thread for a ticket with optional attachments"""
-    # Get ticket to access creator and assigned agent
+    """Create a reply thread on a ticket (blocked for read-only Watcher)."""
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
+    _ensure_ticket_access(ticket, current_user)
 
-    # Create thread data from form field
     thread = ThreadCreate(message=message)
-    
-    # Create thread in database
     db_thread = thread_repository.create_thread(db, thread, ticket_id, current_user.id)
-    
-    # Upload attachments to S3 if provided
+
     if attachments and any(attachment.filename for attachment in attachments):
         try:
             s3_urls = await s3_service.upload_files(attachments, ticket_id, 'thread')
-            if s3_urls:  # Only update if we have valid URLs
+            if s3_urls:
                 db_thread = thread_repository.update_thread_attachments(db_thread.id, s3_urls, db)
         except Exception as e:
-            print(f"Error uploading attachments: {str(e)}")
-            # You might want to add proper error logging here
+            logging.error(f"Error uploading thread attachments: {e}")
 
-    # Send thread notification
-    requester_email = ticket['created_by']['email']
-    
-    # Send notification to requester if they're not the sender
+    creator = ticket.get('created_by')
+    requester_email = creator.get('email') if isinstance(creator, dict) else ticket.get('sender_email')
+    requester_name = creator.get('name') if isinstance(creator, dict) else (ticket.get('sender_name') or requester_email or "User")
     if requester_email and requester_email != current_user.email:
         await email_service.send_thread_notification(
             background_tasks=background_tasks,
@@ -470,16 +432,12 @@ async def create_thread(
             title=ticket['title'],
             sender_name=current_user.name,
             message=message,
-            recipient_name=ticket['created_by']['name'],
+            recipient_name=requester_name,
             recipient_email=requester_email,
-            is_agent_recipient=False
+            is_agent_recipient=False,
         )
-    
-    # Send notification to agents
-    # If assigned_to is NOT NULL, send only to that agent
-    # If assigned_to IS NULL, send to all agents based on category + batch
+
     if ticket.get('assigned_to'):
-        # Ticket is manually assigned - send only to assigned agent
         agent_email = ticket['assigned_to']['email']
         if agent_email and agent_email != current_user.email:
             await email_service.send_thread_notification(
@@ -490,57 +448,29 @@ async def create_thread(
                 message=message,
                 recipient_name=ticket['assigned_to']['name'],
                 recipient_email=agent_email,
-                is_agent_recipient=True
+                is_agent_recipient=True,
             )
-    else:
-        # Ticket is auto-assigned (assigned_to is NULL) - send to all category+batch agents
-        from app.db.models.ticket import Ticket
-        from app.db.models.user_category import UserCategory
-        from app.db.models.user_batch import UserBatch
-        from app.db.models.role import Role
-        
-        db_ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-        if db_ticket:
-            # Get agents in the ticket's category
-            agents_query = db.query(User).join(User.role).filter(
-                Role.name == 'agent',
-                User.is_active == True
-            ).join(UserCategory, User.id == UserCategory.user_id).filter(
-                UserCategory.category_id == db_ticket.category_id
-            )
-            
-            # Get ticket creator's batches
-            creator = db.query(User).filter(User.id == db_ticket.created_by).first()
-            creator_batch_ids = [ub.batch_id for ub in creator.user_batches] if creator else []
-            
-            # If creator has batches, filter agents to those handling the same batches
-            if creator_batch_ids:
-                # Get agents who handle creator's batches
-                batch_agents = agents_query.join(UserBatch, User.id == UserBatch.user_id).filter(
-                    UserBatch.batch_id.in_(creator_batch_ids)
-                ).distinct().all()
-                
-                # If no batch-specific agents, fall back to all category agents
-                agents = batch_agents if batch_agents else agents_query.distinct().all()
-            else:
-                # Creator has no batch, send to all category agents
-                agents = agents_query.distinct().all()
-            
-            # Send notification to all relevant agents (except the sender)
-            for agent in agents:
-                if agent.email and agent.email != current_user.email:
-                    await email_service.send_thread_notification(
-                        background_tasks=background_tasks,
-                        ticket_id=ticket_id,
-                        title=ticket['title'],
-                        sender_name=current_user.name,
-                        message=message,
-                        recipient_name=agent.name,
-                        recipient_email=agent.email,
-                        is_agent_recipient=True
-                    )
-    
+    elif ticket.get('department_id'):
+        agents = ticket_repository.get_department_resolvers(
+            db,
+            ticket['department_id'],
+            team_id=ticket.get('team_id'),
+        )
+        for agent in agents:
+            if agent.email and agent.email != current_user.email:
+                await email_service.send_thread_notification(
+                    background_tasks=background_tasks,
+                    ticket_id=ticket_id,
+                    title=ticket['title'],
+                    sender_name=current_user.name,
+                    message=message,
+                    recipient_name=agent.name,
+                    recipient_email=agent.email,
+                    is_agent_recipient=True,
+                )
+
     return db_thread
+
 
 @router.get("/{ticket_id}/threads", response_model=List[ThreadResponse])
 def get_ticket_threads(
@@ -548,7 +478,10 @@ def get_ticket_threads(
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user)
 ):
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_ticket_access(ticket, current_user)
     return thread_repository.get_threads_by_ticket(ticket_id, db)
+
 
 @router.get("/{ticket_id}/threads/{thread_id}", response_model=ThreadResponse)
 def get_ticket_thread(
@@ -557,167 +490,241 @@ def get_ticket_thread(
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user)
 ):
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_ticket_access(ticket, current_user)
     thread = thread_repository.get_thread_by_id(thread_id, db)
     if not thread or thread.ticket_id != ticket_id:
         raise HTTPException(status_code=404, detail="Thread not found")
     return thread
 
-# UPDATE Operations
+
+def _queue_assignment_emails(
+    background_tasks: BackgroundTasks,
+    ticket_dict: Dict,
+    assigned_by_name: str,
+    note: Optional[str] = None,
+) -> None:
+    """
+    Dispatch email notification(s) via BackgroundTasks whenever a ticket is assigned:
+    - Direct assignment (`assigned_to` present): notify the assigned agent.
+    - Department queue routing (`assigned_to` None): notify all active resolvers in `category_agents`.
+    """
+    if not ticket_dict:
+        return
+    assigned_to = ticket_dict.get("assigned_to")
+    is_queue_broadcast = assigned_to is None
+    recipients = [assigned_to] if assigned_to else (ticket_dict.get("category_agents") or [])
+    if not recipients:
+        return
+
+    dept_info = ticket_dict.get("department")
+    dept_name = dept_info.get("name") if isinstance(dept_info, dict) else None
+    team_name = ticket_dict.get("team_name")
+    creator = ticket_dict.get("created_by")
+    sender_email = ticket_dict.get("sender_email") or (creator.get("email") if isinstance(creator, dict) else None)
+    sender_name = ticket_dict.get("sender_name") or (creator.get("name") if isinstance(creator, dict) else None)
+    if sender_name and sender_email:
+        sender_info = f"{sender_name} <{sender_email}>"
+    else:
+        sender_info = sender_email or sender_name
+
+    seen_emails = set()
+    for rec in recipients:
+        email_addr = (rec.get("email") or "").strip().lower() if isinstance(rec, dict) else None
+        if not email_addr or email_addr in seen_emails:
+            continue
+        seen_emails.add(email_addr)
+        background_tasks.add_task(
+            email_service.send_ticket_assignment_email,
+            ticket_id=ticket_dict["id"],
+            title=ticket_dict.get("title", ""),
+            description=ticket_dict.get("description", ""),
+            agent_name=rec.get("name") or "Agent",
+            agent_email=rec["email"],
+            department_name=dept_name,
+            team_name=team_name,
+            sender_info=sender_info,
+            assigned_by=assigned_by_name,
+            note=note,
+            is_queue_broadcast=is_queue_broadcast,
+        )
+
+
+# ROUTING / ESCALATION / RESOLUTION Operations
+@router.put('/{ticket_id}/route', response_model=TicketResponse)
+async def route_ticket_endpoint(
+    ticket_id: int,
+    payload: TicketRouteRequest,
+    background_tasks: BackgroundTasks,
+    current_user: UserResponse = Depends(deny_watcher),
+    db: Session = Depends(get_db),
+):
+    """
+    Stage 1/2/3 Two-Mode Ticket Routing:
+    - Mandatory `department_id`.
+    - Sub-option 1 (`agent_id` set): assign to validated active agent in `department_id`.
+    - Sub-option 2 (`agent_id` null): send to Target Department Queue (`assigned_to = NULL`).
+    Allowed for Admin, General Manager (any dept), Initial Support Group (from Stage 1), or Dept Manager/Agent (within own dept).
+    """
+    if current_user.role.name not in ("admin", "general-manager", "department-manager", "agent"):
+        raise HTTPException(status_code=403, detail="Not authorized to route tickets")
+
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_ticket_access(ticket, current_user)
+
+    assignee = None
+    if payload.agent_id is not None:
+        assignee = user_repository.get_user_by_id(db, payload.agent_id)
+        if not assignee or not assignee.is_active:
+            raise HTTPException(status_code=404, detail="Target agent not found or inactive")
+        if not assignee.role or assignee.role.name.lower() != "agent":
+            raise HTTPException(status_code=400, detail="Tickets can only be assigned to Support Agents")
+
+    _ensure_reassign_scope(current_user, ticket, payload.department_id, assignee=assignee)
+    updated_ticket = ticket_repository.route_ticket(
+        ticket_id=ticket_id,
+        department_id=payload.department_id,
+        db=db,
+        agent_id=payload.agent_id,
+        team_id=payload.team_id,
+        reason=payload.reason,
+        actor_user_id=current_user.id,
+        reopen_if_closed=bool(payload.reopen),
+    )
+    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name, note=payload.reason)
+    return updated_ticket
+
+
+@router.post('/{ticket_id}/resolve', response_model=TicketResponse)
+async def resolve_ticket_endpoint(
+    ticket_id: int,
+    payload: TicketResolveRequest,
+    current_user: UserResponse = Depends(deny_watcher),
+    db: Session = Depends(get_db),
+):
+    """Stage 1 Option A or Departmental direct resolution."""
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_resolver_access(ticket, current_user)
+    return ticket_repository.resolve_ticket_directly(
+        ticket_id=ticket_id,
+        actor_user_id=current_user.id,
+        db=db,
+        closing_reason=payload.closing_reason,
+    )
+
+
+@router.post('/{ticket_id}/claim', response_model=TicketResponse)
+async def claim_ticket_endpoint(
+    ticket_id: int,
+    current_user: UserResponse = Depends(deny_watcher),
+    db: Session = Depends(get_db),
+):
+    """Self-assign an unassigned ticket from the user's authorized queue (never reassigns other agents' tickets)."""
+    if current_user.role.name not in ("agent", "admin", "general-manager", "department-manager"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to claim tickets")
+    return ticket_repository.claim_ticket_for_agent(ticket_id, current_user, db)
+
+
 @router.put('/{ticket_id}/assign-agent/{agent_id}', response_model=TicketResponse)
 async def assign_ticket_to_agent(
     ticket_id: int,
     agent_id: int,
     background_tasks: BackgroundTasks,
-    current_user: UserResponse = Depends(get_current_user),
+    reopen: Optional[bool] = Query(False),
+    current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db)
 ):
-    """Manually assign a ticket to a specific agent"""
-    if current_user.role.name not in ["agent", "admin", "department-manager", "department-supervisor"]:
+    """Assign/reassign a ticket to an active agent (strictly Admin, General Manager, or own-dept Department Manager)."""
+    if current_user.role.name not in ("admin", "general-manager", "department-manager"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only agents and managers can assign tickets"
+            detail="Only Department Managers, General Managers, and Admins can assign or reassign tickets",
         )
 
-    # Get ticket
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
-    
-    # Verify agent exists and is active
+    _ensure_ticket_access(ticket, current_user)
+
     agent = user_repository.get_user_by_id(db, agent_id)
     if not agent or not agent.is_active:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Agent {agent_id} not found or inactive"
+            detail=f"User {agent_id} not found or inactive",
         )
-    
-    # Verify agent has the role "agent"
-    if agent.role.name != "agent":
+    if not agent.role or agent.role.name.lower() != "agent":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"User {agent_id} is not an agent"
+            detail="Tickets can only be assigned to Support Agents",
         )
-    
-    # Manually assign ticket to the agent
-    updated_ticket = ticket_repository.assign_ticket_to_agent(ticket_id, agent_id, db)
-    
-    # Send email notification to the assigned agent
-    def send_assignment_email(ticket_id, title, agent_email, agent_name):
-        try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            
-            loop.run_until_complete(
-                email_service.send_reassign_notification(
-                    background_tasks=None,
-                    ticket_id=ticket_id,
-                    title=title,
-                    recipients=[agent_email]
-                )
-            )
-            logging.info(f"✓ Sent manual assignment notification for ticket {ticket_id} to {agent_name} <{agent_email}>")
-            
-            loop.close()
-        except Exception as e:
-            logging.error(f"Error sending assignment notification for ticket {ticket_id}: {str(e)}")
-    
-    # Start background thread for email notification
-    threading.Thread(
-        target=send_assignment_email,
-        args=(ticket_id, ticket['title'], agent.email, agent.name),
-        daemon=True
-    ).start()
-    
+    _ensure_reassign_scope(current_user, ticket, ticket.get("department_id"), assignee=agent)
+
+    updated_ticket = ticket_repository.assign_ticket_to_agent(
+        ticket_id,
+        agent_id,
+        db,
+        actor_user_id=current_user.id,
+        reopen_if_closed=bool(reopen),
+    )
+    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name)
     return updated_ticket
+
 
 @router.put('/{ticket_id}/reassign/{category_id}', response_model=TicketResponse)
 async def reassign_ticket(
     ticket_id: int,
     category_id: int,
     background_tasks: BackgroundTasks,
-    # current_user: UserResponse = Depends(get_current_user),
+    agent_id: Optional[int] = Query(None),
+    reopen: Optional[bool] = Query(False),
+    reason: Optional[str] = Query(None),
+    current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db)
 ):
-    """Reassign a ticket to a new category and automatically to an agent in that category"""
-    # Get ticket
-    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
-    if not ticket:
+    """Reassign a ticket by category/department (strictly Admin, General Manager, or own-dept Department Manager)."""
+    if current_user.role.name not in ("admin", "general-manager", "department-manager"):
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Department Managers, General Managers, and Admins can reassign tickets",
         )
-    
-    # Check permissions
-    # user_roles = user_repository.get_user_roles(db, current_user.id)
-    # role_names = [r.name for r in user_roles]
-    
-    # is_admin = "admin" in role_names
-    # is_assigned_agent = "agent" in role_names or "department-manager" in role_names or "department-supervisor" in role_names
-    
-    # if not (is_admin or is_assigned_agent):
-    #     raise HTTPException(
-    #         status_code=status.HTTP_403_FORBIDDEN,
-    #         detail="Not authorized to reassign tickets"
-    #     )
-    
-    # Reassign ticket to new category and get assigned agent
-    updated_ticket = ticket_repository.reassign_ticket(ticket_id, category_id, db)
-    
-    # Get all agents in the new category for notifications
-    category_agents = updated_ticket.get('category_agents', [])
-    
-    # Handle email notifications to all agents in the category
-    if category_agents and len(category_agents) > 0:
-        # Function to handle email notifications in background
-        def send_reassign_email_notifications(ticket_id, title, agents):
-            try:
-                # Create a new event loop for async operations in this thread
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                
-                # Send email notification to each agent
-                for agent in agents:
-                    loop.run_until_complete(
-                        email_service.send_reassign_notification(
-                            background_tasks=None,  # No background tasks in this context
-                            ticket_id=ticket_id,
-                            title=title,
-                            recipients=[agent['email']]
-                        )
-                    )
-                    logging.info(f"Successfully sent reassignment notification for ticket {ticket_id} to {agent['email']}")
-                
-                loop.close()
-            except Exception as e:
-                # Log the error but don't affect the main service
-                logging.error(f"Error sending reassignment notifications for ticket {ticket_id}: {str(e)}")
-        
-        # Start background thread for email notifications
-        threading.Thread(
-            target=send_reassign_email_notifications,
-            args=(ticket_id, ticket['title'], category_agents),
-            daemon=True  # Make thread a daemon so it doesn't block application shutdown
-        ).start()
-    
-    # Send notification to ticket creator
-    # creator = user_repository.get_user_by_id(db, updated_ticket['creator']['id'])
-    # if creator:
-    #     notification_data = {
-    #         "title": f"Ticket #{ticket_id} reassigned",
-    #         "message": f"Your ticket has been reassigned to category {category.description}",
-    #         "ticket_id": ticket_id
-    #     }
-    #     background_tasks.add_task(
-    #         # notification_repository.create_notification,
-    #         creator.id,
-    #         notification_data,
-    #         db
-    #     )
-    
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_ticket_access(ticket, current_user)
+
+    target_cat = db.query(Category).filter(Category.id == category_id).first()
+    if not target_cat:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target category not found")
+
+    assignee = None
+    if agent_id is not None:
+        assignee = user_repository.get_user_by_id(db, agent_id)
+        if not assignee or not assignee.is_active:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User {agent_id} not found or inactive")
+        if not assignee.role or assignee.role.name.lower() != "agent":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tickets can only be assigned to Support Agents")
+    _ensure_reassign_scope(current_user, ticket, target_cat.department_id, assignee=assignee)
+
+    updated_ticket = ticket_repository.route_ticket(
+        ticket_id=ticket_id,
+        department_id=target_cat.department_id,
+        db=db,
+        agent_id=agent_id,
+        reason=reason,
+        actor_user_id=current_user.id,
+        reopen_if_closed=bool(reopen),
+    )
+    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name, note=reason)
     return updated_ticket
+
+
+@router.put('/{ticket_id}/reopen', response_model=TicketResponse)
+async def reopen_ticket_endpoint(
+    ticket_id: int,
+    current_user: UserResponse = Depends(deny_watcher),
+    db: Session = Depends(get_db)
+):
+    """Reopen a closed/resolved ticket (Admin, Department Manager, or Agent in scope)."""
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_resolver_access(ticket, current_user)
+    return ticket_repository.reopen_ticket(ticket_id, db, actor_user_id=current_user.id)
+
 
 @router.put('/{ticket_id}/status', response_model=TicketResponse)
 async def update_ticket_status(
@@ -725,129 +732,58 @@ async def update_ticket_status(
     status_update: TicketStatusUpdate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_user: UserResponse = Depends(get_current_user)
+    current_user: UserResponse = Depends(deny_watcher)
 ):
-    """
-    Update ticket status
-    """
-    # Check if the ticket exists
+    """Update ticket status (Admin, Department Manager, Agent in scope; blocked for Watcher/GM)."""
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Ticket not found"
-        )
-    
-    # Check if the user has permission to update the ticket
-    # if not current_user.is_superuser and ticket.assigned_to != current_user.id and ticket.created_by != current_user.id:
-    #     raise HTTPException(
-    #         status_code=status.HTTP_403_FORBIDDEN,
-    #         detail="Not authorized to update this ticket"
-    #     )
-    
-    # Check if the status exists
+    _ensure_resolver_access(ticket, current_user)
+
     status_obj = db.query(Status).filter(Status.id == status_update.status_id).first()
     if not status_obj:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Status not found"
-        )
-    
-    # If the status is "closed", require a closing reason
-    if status_obj.name.lower() == "closed":
-        if current_user.role.name not in ["candidate", "employee"] and (not ticket.get('issue_type') or not ticket.get('disposition')):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please select issue type and disposition before closing ticket"
-            )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Status not found")
 
-        if not status_update.closing_reason:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A closing reason is required when closing a ticket"
-            )
-        
-        # Create a thread post with the closing reason
-        thread = ThreadCreate(message=f"Ticket closed: {status_update.closing_reason}")
-        thread_repository.create_thread(db, thread, ticket_id, current_user.id)
-        
-        # Get the ticket details for email notification
-        # ticket_with_details = ticket_repository.get(ticket_id, db)
-        
-        creator = ticket['created_by']
-        assigned_agent = ticket['assigned_to']
-        
-        if creator and assigned_agent:
-            # Send email notifications
-            await email_service.send_ticket_closed_notification(
-                background_tasks=background_tasks,
-                ticket_id=ticket_id,
-                title=ticket['title'],
-                closing_reason=status_update.closing_reason,
-                requester_name=creator['name'],
-                requester_email=creator['email'],
-                agent_name=assigned_agent['name'],
-                agent_email=assigned_agent['email']
-            )
-    
-    # Update the ticket status (pass current_user.id to track who closed it)
-    updated_ticket = ticket_repository.update_ticket_status_by_id(ticket_id, status_update.status_id, current_user.id, db)
+    if status_obj.name.lower() == "closed" and not status_update.closing_reason:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A closing reason is required when closing a ticket",
+        )
+
+    updated_ticket = ticket_repository.update_ticket_status_by_id(
+        ticket_id,
+        status_update.status_id,
+        current_user.id,
+        db,
+        closing_reason=status_update.closing_reason,
+    )
     return updated_ticket
+
 
 @router.put('/{ticket_id}/priority', response_model=TicketResponse)
 async def update_ticket_priority(
     ticket_id: int,
     priority_update: TicketPriorityUpdate,
     db: Session = Depends(get_db),
-    current_user: UserResponse = Depends(get_current_user)
+    current_user: UserResponse = Depends(deny_watcher)
 ):
-    """
-    Update ticket priority (internal use only - agents, managers, supervisors)
-    Candidates cannot set or see priority
-    """
-    # Check if user is internal (agent, manager, supervisor, admin)
-    allowed_roles = ['agent', 'department-manager', 'department-supervisor', 'admin']
-    if current_user.role.name not in allowed_roles:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only internal users can set ticket priority"
-        )
-    
-    # Check if the ticket exists
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Ticket not found"
-        )
-    
-    # Update the ticket priority
-    updated_ticket = ticket_repository.update_ticket_priority(ticket_id, priority_update.priority, db)
-    return updated_ticket
+    _ensure_resolver_access(ticket, current_user)
+    return ticket_repository.update_ticket_priority(ticket_id, priority_update.priority, db, actor_user_id=current_user.id)
+
 
 @router.put('/{ticket_id}/issue-classification', response_model=TicketResponse)
 async def update_ticket_issue_classification(
     ticket_id: int,
     payload: TicketIssueClassificationUpdate,
     db: Session = Depends(get_db),
-    current_user: UserResponse = Depends(get_current_user)
+    current_user: UserResponse = Depends(deny_watcher)
 ):
-    """
-    Update issue type and disposition for a ticket (internal users only).
-    Candidates/students cannot mark tickets.
-    """
-    allowed_roles = ['agent', 'department-manager', 'department-supervisor', 'admin']
-    if current_user.role.name not in allowed_roles:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only internal users can set issue type/disposition"
-        )
-
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_resolver_access(ticket, current_user)
     return ticket_repository.update_ticket_issue_classification(
         ticket_id,
         payload.issue_type_id,
         payload.disposition_id,
-        db
+        db,
     )
 
 @router.get("/agent/{agent_id}/dashboard", response_model=Dict)
@@ -881,27 +817,37 @@ def get_agent_ticket_dashboard(
 @router.get('/category/{category_id}/agents')
 async def get_agents_by_category(
     category_id: int,
+    team_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user)
 ):
-    """Get all active agents assigned to a specific category for reassignment"""
-    agents = ticket_repository.get_category_agents(db, category_id)
+    """Get active agents/resolvers for a category's department (optionally scoped to team)."""
+    agents = ticket_repository.get_category_agents(db, category_id, team_id=team_id)
     
     return [
         {
             "id": agent.id,
             "name": agent.name,
             "email": agent.email,
-            "batches": [
-                {
-                    "id": ub.batch.id,
-                    "name": ub.batch.name
-                }
-                for ub in agent.user_batches
-            ]
+            "department_id": agent.department_id,
+            "team_id": agent.team_id,
+            "team_name": agent.team.name if getattr(agent, "team", None) else None,
+            "batches": []
         }
         for agent in agents
     ]
+
+@router.get('/{ticket_id}/activity', response_model=List[Dict])
+def get_ticket_activity(
+    ticket_id: int,
+    db: Session = Depends(get_db),
+    current_user: UserResponse = Depends(get_current_user)
+):
+    """Get audit log timeline for a ticket"""
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_ticket_access(ticket, current_user)
+    return ticket_repository.get_ticket_activity(ticket_id, db)
+
 
 @router.get('/frt/overall', response_model=Dict)
 def get_overall_frt(

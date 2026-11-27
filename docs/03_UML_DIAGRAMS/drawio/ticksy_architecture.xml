@@ -1,0 +1,31 @@
+<mxfile host="app.diagrams.net" modified="2026-11-20T00:00:00.000Z" agent="Ticksy Reverse Engineering" version="21.0.0" type="device">
+  <diagram id="ticksy-architecture" name="Ticksy System Architecture">
+    <mxGraphModel dx="1422" dy="794" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" background="#ffffff">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="client" value="React 18 SPA&#xa;(Firebase Hosting)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbeafe;strokeColor=#2563eb;fontStyle=1" vertex="1" parent="1">
+          <mxGeometry x="120" y="240" width="160" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="api" value="FastAPI Backend&#xa;(AWS Uvicorn :8000)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcfce7;strokeColor=#16a34a;fontStyle=1" vertex="1" parent="1">
+          <mxGeometry x="440" y="240" width="180" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="db" value="PostgreSQL 14&#xa;(AWS RDS Multi-AZ)" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#fef3c7;strokeColor=#d97706;fontStyle=1" vertex="1" parent="1">
+          <mxGeometry x="780" y="160" width="140" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="s3" value="AWS S3 Bucket&#xa;(fut-helpdesk)" style="shape=folder;fontStyle=1;tabWidth=110;tabHeight=30;tabPosition=left;html=1;boundedLbl=1;fillColor=#fee2e2;strokeColor=#dc2626;" vertex="1" parent="1">
+          <mxGeometry x="780" y="320" width="140" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="edge1" value="HTTPS / JWT" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="client" target="api">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="edge2" value="SQLAlchemy" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;" edge="1" parent="1" source="api" target="db">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="edge3" value="Boto3 Uploads" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="api" target="s3">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

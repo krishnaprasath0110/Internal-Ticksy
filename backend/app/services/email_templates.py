@@ -1,4 +1,5 @@
 """Email templates for various notifications."""
+import html
 from app.core.security import create_email_login_token
 from app.core.config import settings
 from urllib.parse import urljoin
@@ -238,14 +239,79 @@ def get_reassign_template(ticket_id: int, title: str, recipient_email: str) -> s
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{html.escape(title or '')}</h2>
             </div>
             <div class="card-body">
                 <p>Dear Agent,</p>
-                <p>Ticket #{ticket_id} - "{title}", has been reassigned to you.</p>
+                <p>Ticket #{ticket_id} - "{html.escape(title or '')}", has been assigned to you.</p>
                 
                 <div class="footer">
                     {generate_view_ticket_button(recipient_email, ticket_id)}
+                    <p>Best regards,<br>Team Futurense</p>
+                </div>
+            </div>
+        </div>
+    """
+    return BASE_HTML_TEMPLATE.format(content=content)
+
+
+def get_ticket_assignment_agent_template(
+    ticket_id: int,
+    title: str,
+    description: str,
+    agent_name: str,
+    agent_email: str,
+    department_name: str = None,
+    team_name: str = None,
+    sender_info: str = None,
+    assigned_by: str = None,
+    note: str = None,
+    is_queue_broadcast: bool = False,
+) -> str:
+    safe_title = html.escape(title or "")
+    safe_desc = html.escape((description or "")[:1200]).replace("\n", "<br>")
+    safe_agent = html.escape(agent_name or "Agent")
+    meta_parts = []
+    if department_name:
+        dept_label = f"<strong>Department:</strong> {html.escape(department_name)}"
+        if team_name:
+            dept_label += f" / {html.escape(team_name)}"
+        meta_parts.append(dept_label)
+    if sender_info:
+        meta_parts.append(f"<strong>From:</strong> {html.escape(sender_info)}")
+    if assigned_by:
+        meta_parts.append(f"<strong>Assigned By:</strong> {html.escape(assigned_by)}")
+    meta_html = "<br>".join(meta_parts)
+
+    intro = (
+        f"A ticket has been routed to your <strong>{html.escape(department_name or 'Department')}</strong> queue and is ready for pickup."
+        if is_queue_broadcast
+        else "Ticket #{0} has been assigned to you.".format(ticket_id)
+    )
+    note_html = (
+        f"""<p style="margin-top:12px;"><strong>Note:</strong> {html.escape(note)}</p>"""
+        if note and note.strip()
+        else ""
+    )
+
+    content = f"""
+        <div class="card">
+            <div class="card-header">
+                <div class="ticket-number">Ticket #{ticket_id}</div>
+                <h2 class="ticket-title">{safe_title}</h2>
+            </div>
+            <div class="card-body">
+                <p>Dear {safe_agent},</p>
+                <p>{intro}</p>
+                {f'<p style="font-size:14px; color:#495057;">{meta_html}</p>' if meta_html else ''}
+                <div class="message-box">
+                    <div class="sender-name">Ticket Details</div>
+                    <div class="message-content">{safe_desc or 'No description provided.'}</div>
+                </div>
+                {note_html}
+                <div class="footer">
+                    {generate_view_ticket_button(agent_email, ticket_id)}
+                    <p>Please review and take necessary action.</p>
                     <p>Best regards,<br>Team Futurense</p>
                 </div>
             </div>

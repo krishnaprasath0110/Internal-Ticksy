@@ -3,10 +3,8 @@ import { Link } from 'react-router-dom';
 import { ticketService } from '../../services/ticket';
 import { userService } from '../../services/user';
 import { dashboardService } from '../../services/dashboard';
-import { getPrograms } from '../../services/program';
-import { getBatches } from '../../services/batch';
 import { useAuth } from '../../context/AuthContext';
-import { ROLES } from '../../utils/roles';
+import { ROLES, isGlobalViewer, isDepartmentManager, isAdmin } from '../../utils/roles';
 import AgentsList from '../../components/dashboard/AgentsList';
 import AgentMetrics from '../../components/dashboard/AgentMetrics';
 import ResolutionTimeMetrics from '../../components/dashboard/ResolutionTimeMetrics';
@@ -14,15 +12,16 @@ import PriorityMetrics from '../../components/dashboard/PriorityMetrics';
 import FRTMetrics from '../../components/dashboard/FRTMetrics';
 import ClosureSlaHealth from '../../components/dashboard/ClosureSlaHealth';
 import AgentActiveTicketBreakdown from '../../components/dashboard/AgentActiveTicketBreakdown';
-import { 
-  Box, 
-  Typography, 
-  Card, 
-  CardContent, 
-  Grid, 
-  Paper, 
-  Tabs, 
-  Tab, 
+import AgentQueueSection from '../../components/dashboard/AgentQueueSection';
+import {
+  Box,
+  Typography,
+  Card,
+  CardContent,
+  Grid,
+  Paper,
+  Tabs,
+  Tab,
   Divider,
   Fade,
   Zoom,
@@ -37,12 +36,12 @@ import {
   MenuItem,
   CircularProgress
 } from '@mui/material';
-import { 
-  Inbox, 
-  AccessTime, 
-  CheckCircle, 
-  HourglassEmpty, 
-  Block, 
+import {
+  Inbox,
+  AccessTime,
+  CheckCircle,
+  HourglassEmpty,
+  Block,
   Refresh,
   TrendingUp,
   TrendingDown,
@@ -90,25 +89,25 @@ const filterAgentsByProgramBatch = (agentList, programId, batchId, batchList) =>
 const TicketCard = ({ title, count, color, icon, previousCount = null, totalCount = null }) => {
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
-  
+
   // Calculate percentage change if previous count is provided
   const hasChange = previousCount !== null;
-  const percentChange = hasChange 
-    ? previousCount === 0 
+  const percentChange = hasChange
+    ? previousCount === 0
       ? count > 0 ? 100 : 0
       : Math.round(((count - previousCount) / previousCount) * 100)
     : null;
-  
+
   const isIncrease = percentChange > 0;
   const isDecrease = percentChange < 0;
-  
+
   // Calculate percentage of total if totalCount is provided
   const percentOfTotal = totalCount && totalCount > 0 ? Math.round((count / totalCount) * 100) : null;
-  
+
   return (
     <Zoom in={true} style={{ transitionDelay: '100ms' }}>
-      <Card 
-        sx={{ 
+      <Card
+        sx={{
           height: '90%',
           borderRadius: 4,
           boxShadow: '0 2px 4px 0 rgba(0,0,0,0.05)',
@@ -126,9 +125,9 @@ const TicketCard = ({ title, count, color, icon, previousCount = null, totalCoun
             <Typography variant="subtitle1" sx={{ fontWeight: 500, color: isDarkMode ? '#cbd5e1' : '#64748b' }}>
               {title}
             </Typography>
-            <Box sx={{ 
-              backgroundColor: `${color}20`, 
-              borderRadius: '50%', 
+            <Box sx={{
+              backgroundColor: `${color}20`,
+              borderRadius: '50%',
               p: 1,
               display: 'flex',
               alignItems: 'center',
@@ -137,11 +136,11 @@ const TicketCard = ({ title, count, color, icon, previousCount = null, totalCoun
               {icon}
             </Box>
           </Box>
-          
+
           <Typography variant="h4" sx={{ fontWeight: 600, color: isDarkMode ? '#f1f5f9' : '#1e293b' }}>
             {count}
           </Typography>
-          
+
           {/* Progress bar for percentage of total */}
           {percentOfTotal !== null && (
             <Box sx={{ mt: 2 }}>
@@ -150,10 +149,10 @@ const TicketCard = ({ title, count, color, icon, previousCount = null, totalCoun
                   {percentOfTotal}% of total
                 </Typography>
               </Box>
-              <Box 
-                sx={{ 
-                  width: '100%', 
-                  height: 6, 
+              <Box
+                sx={{
+                  width: '100%',
+                  height: 6,
                   backgroundColor: isDarkMode ? '#334155' : '#e2e8f0',
                   borderRadius: 3,
                   overflow: 'hidden'
@@ -170,7 +169,7 @@ const TicketCard = ({ title, count, color, icon, previousCount = null, totalCoun
               </Box>
             </Box>
           )}
-          
+
           {hasChange && (
             <Box sx={{ display: 'flex', alignItems: 'center', mt: 2 }}>
               {isIncrease ? (
@@ -180,9 +179,9 @@ const TicketCard = ({ title, count, color, icon, previousCount = null, totalCoun
               ) : (
                 <Box sx={{ width: 18, mr: 0.5 }} /> // Empty space for alignment
               )}
-              <Typography 
-                variant="caption" 
-                sx={{ 
+              <Typography
+                variant="caption"
+                sx={{
                   color: isIncrease ? '#f44336' : isDecrease ? '#4caf50' : 'text.secondary',
                   fontWeight: 500
                 }}
@@ -240,14 +239,12 @@ const DashboardPage = () => {
   const showProgramBatchFilters = [
     ROLES.ADMIN,
     ROLES.DEPARTMENT_MANAGER,
-    ROLES.DEPARTMENT_SUPERVISOR,
   ].includes(user?.role?.name);
 
   useEffect(() => {
     if (user) {
       fetchData();
-      
-      // If the user is an agent, fetch their own dashboard data
+
       if (user.role?.name === ROLES.AGENT) {
         fetchAgentDashboard(user.id);
       }
@@ -255,20 +252,8 @@ const DashboardPage = () => {
   }, [user]);
 
   useEffect(() => {
-    if (!showProgramBatchFilters) return;
-    const loadProgramBatchOptions = async () => {
-      try {
-        const [programsData, batchesData] = await Promise.all([
-          getPrograms(),
-          getBatches(),
-        ]);
-        setPrograms(programsData || []);
-        setBatches(batchesData || []);
-      } catch (err) {
-        console.error('Failed to load program/batch filters:', err);
-      }
-    };
-    loadProgramBatchOptions();
+    // Program/Batch filters are disabled in internal helpdesk mode
+    return;
   }, [showProgramBatchFilters]);
 
   const applyProgramBatchFilters = async (programId, batchId) => {
@@ -338,19 +323,16 @@ const DashboardPage = () => {
     try {
       setLoading(true);
       let agentsPromise = Promise.resolve([]);
-      
-      // Fetch agents based on user role
-      if (user?.role?.name === ROLES.DEPARTMENT_SUPERVISOR || 
-          user?.role?.name === ROLES.DEPARTMENT_MANAGER) {
-        if (user?.user_departments && user.user_departments.length > 0) {
-          const departmentIds = user.user_departments.map(dept => dept.id);
-          const agentPromises = departmentIds.map(deptId => 
-            userService.getUsers({ 
-              role: ROLES.AGENT,
-              department_id: Number(deptId)
-            })
+
+      // Fetch department members based on role (Admin, GM, Watcher see all; Dept Manager sees own dept)
+      if (isGlobalViewer(user)) {
+        agentsPromise = userService.getUsers();
+      } else if (isDepartmentManager(user)) {
+        const deptIds = user?.department_id ? [user.department_id] : [];
+        if (deptIds.length > 0) {
+          const agentPromises = deptIds.map(deptId =>
+            userService.getUsers({ department_id: Number(deptId) })
           );
-          
           agentsPromise = Promise.all(agentPromises).then(results => {
             const allAgents = results.flat();
             return Array.from(
@@ -358,8 +340,6 @@ const DashboardPage = () => {
             );
           });
         }
-      } else if (user?.role?.name === ROLES.ADMIN) {
-        agentsPromise = userService.getUsers({ role: ROLES.AGENT });
       }
 
       const [countsData, agentsData] = await Promise.all([
@@ -441,10 +421,10 @@ const DashboardPage = () => {
     return (
       <div className="h-full bg-[#f8f9fe] dark:bg-gray-900">
         <div className="h-full max-w-[1920px] mx-auto p-8">
-          <Paper 
+          <Paper
             elevation={0}
-            sx={{ 
-              p: 4, 
+            sx={{
+              p: 4,
               borderRadius: 2,
               border: `1px solid ${theme.palette.error.main}20`,
               bgcolor: `${theme.palette.error.main}10`,
@@ -460,10 +440,10 @@ const DashboardPage = () => {
                   {error}
                 </Typography>
                 <Box sx={{ mt: 2 }}>
-                  <Chip 
-                    label="Try Again" 
-                    color="primary" 
-                    onClick={handleRefresh} 
+                  <Chip
+                    label="Try Again"
+                    color="primary"
+                    onClick={handleRefresh}
                     sx={{ cursor: 'pointer' }}
                   />
                 </Box>
@@ -497,81 +477,8 @@ const DashboardPage = () => {
   };
 
   const renderProgramBatchFilters = () => {
-    if (!showProgramBatchFilters) return null;
-    return (
-      <Paper
-        elevation={0}
-        sx={{
-          p: 2,
-          mb: 3,
-          borderRadius: 2,
-          border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
-          bgcolor: isDarkMode ? 'rgba(255,255,255,0.02)' : '#fff',
-        }}
-      >
-        <Grid container spacing={2} alignItems="center">
-          <Grid item xs={12} sm={6} md={4}>
-            <FormControl fullWidth size="small">
-              <InputLabel id="dashboard-program-label">Program</InputLabel>
-              <Select
-                labelId="dashboard-program-label"
-                label="Program"
-                value={selectedProgramId}
-                onChange={handleProgramChange}
-                disabled={filtersLoading}
-              >
-                <MenuItem value="">
-                  <em>All programs</em>
-                </MenuItem>
-                {programs.map((program) => (
-                  <MenuItem key={program.id} value={String(program.id)}>
-                    {program.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          </Grid>
-          <Grid item xs={12} sm={6} md={4}>
-            <FormControl fullWidth size="small">
-              <InputLabel id="dashboard-batch-label">Batch</InputLabel>
-              <Select
-                labelId="dashboard-batch-label"
-                label="Batch"
-                value={selectedBatchId}
-                onChange={handleBatchChange}
-                disabled={!selectedProgramId || filtersLoading}
-              >
-                <MenuItem value="">
-                  <em>All batches</em>
-                </MenuItem>
-                {filteredBatches.map((batch) => (
-                  <MenuItem key={batch.id} value={String(batch.id)}>
-                    {batch.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          </Grid>
-          <Grid
-            item
-            xs={12}
-            sm={6}
-            md={4}
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: { xs: 'flex-start', md: 'start' },
-              minHeight: 40,
-            }}
-          >
-            {filtersLoading && (
-              <CircularProgress size={30} aria-label="Updating dashboard filters" />
-            )}
-
-          </Grid>
-        </Grid>
-      </Paper>
-    );
+    // Program/Batch dropdowns belong to legacy LMS mode; keep hidden in internal helpdesk mode
+    return null;
   };
 
   const renderDashboardContent = () => (
@@ -580,136 +487,136 @@ const DashboardPage = () => {
 
       {/* Ticket Statistics - Only show for non-agents or when no agent is selected */}
       {/* {(user?.role?.name !== ROLES.AGENT || !agentDashboardData) && ( */}
-        <Grid container spacing={3} sx={{ mb: 4 }}>
+      <Grid container spacing={3} sx={{ mb: 4 }}>
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+          <Link to="/tickets?status=open,in-progress" style={{ textDecoration: 'none' }}>
+            <TicketCard
+              title="Total Active"
+              count={ticketCounts.open + ticketCounts.in_progress}
+              color="#f97316"
+              icon={<AccessTime sx={{ color: '#f97316' }} />}
+            />
+          </Link>
+        </Grid>
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+          <Link to="/tickets?status=open" style={{ textDecoration: 'none' }}>
+            <TicketCard
+              title="Open Tickets"
+              count={ticketCounts.open}
+              color="#ff9800"
+              icon={<ErrorOutline sx={{ color: '#ff9800' }} />}
+            />
+          </Link>
+        </Grid>
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+          <Link to="/tickets?status=in-progress" style={{ textDecoration: 'none' }}>
+            <TicketCard
+              title="In Progress"
+              count={ticketCounts.in_progress}
+              color="#2196f3"
+              icon={<HourglassEmpty sx={{ color: '#2196f3' }} />}
+            />
+          </Link>
+        </Grid>
+        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+          <Link to="/tickets?status=closed" style={{ textDecoration: 'none' }}>
+            <TicketCard
+              title="Closed"
+              count={ticketCounts.closed}
+              color="#4caf50"
+              icon={<CheckCircle sx={{ color: '#4caf50' }} />}
+            />
+          </Link>
+        </Grid>
+        {![ROLES.CANDIDATE, ROLES.EMPLOYEE].includes(user?.role?.name) && (
           <Grid item xs={12} sm={6} md={4} lg={2.4}>
-            <Link to="/tickets?status=open,in-progress" style={{ textDecoration: 'none' }}>
-              <TicketCard
-                title="Total Active"
-                count={ticketCounts.open + ticketCounts.in_progress}
-                color="#f97316"
-                icon={<AccessTime sx={{ color: '#f97316' }} />}
-              />
-            </Link>
-          </Grid>
-          <Grid item xs={12} sm={6} md={4} lg={2.4}>
-            <Link to="/tickets?status=open" style={{ textDecoration: 'none' }}>
-              <TicketCard 
-                title="Open Tickets" 
-                count={ticketCounts.open} 
-                color="#ff9800" 
-                icon={<ErrorOutline sx={{ color: '#ff9800' }} />} 
-              />
-            </Link>
-          </Grid>
-          <Grid item xs={12} sm={6} md={4} lg={2.4}>
-            <Link to="/tickets?status=in-progress" style={{ textDecoration: 'none' }}>
-              <TicketCard 
-                title="In Progress" 
-                count={ticketCounts.in_progress} 
-                color="#2196f3" 
-                icon={<HourglassEmpty sx={{ color: '#2196f3' }} />} 
-              />
-            </Link>
-          </Grid>
-          <Grid item xs={12} sm={6} md={4} lg={2.4}>
-            <Link to="/tickets?status=closed" style={{ textDecoration: 'none' }}>
-              <TicketCard 
-                title="Closed" 
-                count={ticketCounts.closed} 
-                color="#4caf50" 
-                icon={<CheckCircle sx={{ color: '#4caf50' }} />} 
-              />
-            </Link>
-          </Grid>
-          {user?.role?.name !== 'candidate' && (
-            <Grid item xs={12} sm={6} md={4} lg={2.4}>
-              <Zoom in={true} style={{ transitionDelay: '120ms' }}>
-                <Card
-                  sx={{
-                    height: '100%',
-                    borderRadius: 4,
-                    border: `1px solid ${isDarkMode ? 'rgba(248, 113, 113, 0.35)' : '#fee2e2'}`,
-                    background: isDarkMode ? 'linear-gradient(135deg, rgba(244,67,54,0.12), rgba(244,67,54,0.05))' : 'linear-gradient(135deg, #fff5f5, #fef2f2)',
-                    boxShadow: '0 2px 6px rgba(244,67,54,0.08)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                  }}
-                >
-                  <CardContent sx={{ flex: 1 }}>
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-                      <Typography variant="subtitle1" sx={{ fontWeight: 600, color: isDarkMode ? '#fecaca' : '#b91c1c' }}>
-                        Delayed Tickets
-                      </Typography>
-                      <Box
-                        sx={{
-                          backgroundColor: isDarkMode ? 'rgba(244,67,54,0.25)' : '#fee2e2',
-                          borderRadius: 2,
-                          p: 1,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <AccessTime sx={{ color: '#f87171' }} />
-                      </Box>
-                    </Box>
-
+            <Zoom in={true} style={{ transitionDelay: '120ms' }}>
+              <Card
+                sx={{
+                  height: '100%',
+                  borderRadius: 4,
+                  border: `1px solid ${isDarkMode ? 'rgba(248, 113, 113, 0.35)' : '#fee2e2'}`,
+                  background: isDarkMode ? 'linear-gradient(135deg, rgba(244,67,54,0.12), rgba(244,67,54,0.05))' : 'linear-gradient(135deg, #fff5f5, #fef2f2)',
+                  boxShadow: '0 2px 6px rgba(244,67,54,0.08)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                <CardContent sx={{ flex: 1 }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 600, color: isDarkMode ? '#fecaca' : '#b91c1c' }}>
+                      Delayed Tickets
+                    </Typography>
                     <Box
                       sx={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                        gap: 1,
+                        backgroundColor: isDarkMode ? 'rgba(244,67,54,0.25)' : '#fee2e2',
+                        borderRadius: 2,
+                        p: 1,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
                       }}
                     >
-                      {[{
-                        label: 'Open',
-                        count: ticketCounts.delayed_open,
-                        color: '#f97316',
-                        border: '#fdba74',
-                        to: '/tickets?delayed=true&status=open',
-                      }, {
-                        label: 'In Progress',
-                        count: ticketCounts.delayed_in_progress,
-                        color: '#2563eb',
-                        border: '#bfdbfe',
-                        to: '/tickets?delayed=true&status=in-progress',
-                      }].map((item, idx) => (
-                        <Link key={idx} to={item.to} style={{ textDecoration: 'none' }}>
-                          <Box
-                            sx={{
-                              borderRadius: 3,
-                              border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.12)' : item.border}`,
-                              backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.6)' : '#fff',
-                              p: 1,
-                              transition: 'all 0.25s ease',
-                              height: '100%',
-                              '&:hover': {
-                                transform: 'translateY(-2px)',
-                                boxShadow: `0 6px 12px ${isDarkMode ? 'rgba(0,0,0,0.4)' : 'rgba(249,115,22,0.18)'}`,
-                                borderColor: item.color,
-                              },
-                            }}
-                          >
-                            <Typography variant="caption" sx={{ letterSpacing: 0.4, color: isDarkMode ? '#cbd5f5' : '#6b7280', fontWeight: 600, fontSize: '10px' }}>
-                              {item.label}
-                            </Typography>
-                            <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: isDarkMode ? '#f8fafc' : '#1f2937' }}>
-                              {item.count}
-                            </Typography>
-                          </Box>
-                        </Link>
-                      ))}
+                      <AccessTime sx={{ color: '#f87171' }} />
                     </Box>
-                  </CardContent>
-                </Card>
-              </Zoom>
-            </Grid>
-          )}
-        </Grid>
+                  </Box>
+
+                  <Box
+                    sx={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: 1,
+                    }}
+                  >
+                    {[{
+                      label: 'Open',
+                      count: ticketCounts.delayed_open,
+                      color: '#f97316',
+                      border: '#fdba74',
+                      to: '/tickets?delayed=true&status=open',
+                    }, {
+                      label: 'In Progress',
+                      count: ticketCounts.delayed_in_progress,
+                      color: '#2563eb',
+                      border: '#bfdbfe',
+                      to: '/tickets?delayed=true&status=in-progress',
+                    }].map((item, idx) => (
+                      <Link key={idx} to={item.to} style={{ textDecoration: 'none' }}>
+                        <Box
+                          sx={{
+                            borderRadius: 3,
+                            border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.12)' : item.border}`,
+                            backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.6)' : '#fff',
+                            p: 1,
+                            transition: 'all 0.25s ease',
+                            height: '100%',
+                            '&:hover': {
+                              transform: 'translateY(-2px)',
+                              boxShadow: `0 6px 12px ${isDarkMode ? 'rgba(0,0,0,0.4)' : 'rgba(249,115,22,0.18)'}`,
+                              borderColor: item.color,
+                            },
+                          }}
+                        >
+                          <Typography variant="caption" sx={{ letterSpacing: 0.4, color: isDarkMode ? '#cbd5f5' : '#6b7280', fontWeight: 600, fontSize: '10px' }}>
+                            {item.label}
+                          </Typography>
+                          <Typography variant="h6" sx={{ fontWeight: 700, mt: 0.5, color: isDarkMode ? '#f8fafc' : '#1f2937' }}>
+                            {item.count}
+                          </Typography>
+                        </Box>
+                      </Link>
+                    ))}
+                  </Box>
+                </CardContent>
+              </Card>
+            </Zoom>
+          </Grid>
+        )}
+      </Grid>
       {/* )} */}
 
-      {/* Open Ticket Analysis → SLA Health → Agent breakdown */}
-      {user?.role?.name !== ROLES.CANDIDATE && user?.role?.name !== ROLES.AGENT && (
+      {/* Open Ticket Analysis → Agent workload overview (Global Viewers & Dept Managers) */}
+      {(isGlobalViewer(user) || isDepartmentManager(user)) && (
         <Box sx={{ mb: 4 }}>
           <ResolutionTimeMetrics
             programId={selectedProgramId}
@@ -718,51 +625,37 @@ const DashboardPage = () => {
         </Box>
       )}
 
-      {(user?.role?.name === ROLES.DEPARTMENT_MANAGER ||
-        user?.role?.name === ROLES.DEPARTMENT_SUPERVISOR ||
-        user?.role?.name === 'admin') && (
-        <>
-          <Box sx={{ mb: 4 }}>
-            <ClosureSlaHealth
-              programId={selectedProgramId}
-              batchId={selectedBatchId}
-            />
-          </Box>
-          <Grid container spacing={3} sx={{ mb: 4 }}>
-            <Grid item xs={12} lg={6}>
-              <AgentActiveTicketBreakdown
-                programId={selectedProgramId}
-                batchId={selectedBatchId}
-              />
+      {(isGlobalViewer(user) || isDepartmentManager(user)) && (
+          <>
+            <Box sx={{ mb: 4 }}>
+              <ClosureSlaHealth />
+            </Box>
+            <Box sx={{ mb: 4 }}>
+              <FRTMetrics />
+            </Box>
+            <Grid container spacing={3} sx={{ mb: 4 }}>
+              <Grid item xs={12} lg={6}>
+                <AgentActiveTicketBreakdown
+                  programId={selectedProgramId}
+                  batchId={selectedBatchId}
+                />
+              </Grid>
+              <Grid item xs={12} lg={6}>
+                <PriorityMetrics
+                  programId={selectedProgramId}
+                  batchId={selectedBatchId}
+                />
+              </Grid>
             </Grid>
-            <Grid item xs={12} lg={6}>
-              <PriorityMetrics
-                programId={selectedProgramId}
-                batchId={selectedBatchId}
-              />
-            </Grid>
-          </Grid>
-        </>
-      )}
+          </>
+        )}
 
-      {/* FRT Metrics - Show for managers, supervisors, and admin only */}
-      {(user?.role?.name === ROLES.DEPARTMENT_MANAGER || 
-        user?.role?.name === ROLES.DEPARTMENT_SUPERVISOR || 
-        user?.role?.name === 'admin') && (
-        <Box sx={{ mb: 4 }}>
-          <FRTMetrics
-            programId={selectedProgramId}
-            batchId={selectedBatchId}
-          />
-        </Box>
-      )}
-
-      {/* Manager/Supervisor View - Agents Section */}
-      {(user?.role?.name === ROLES.DEPARTMENT_MANAGER || user?.role?.name === ROLES.DEPARTMENT_SUPERVISOR || user?.role?.name === 'admin') && (
-        <Paper 
-          elevation={0} 
-          sx={{ 
-            borderRadius: 2, 
+      {/* Agent Performance Section */}
+      {(isGlobalViewer(user) || isDepartmentManager(user)) && (
+        <Paper
+          elevation={0}
+          sx={{
+            borderRadius: 2,
             overflow: 'hidden',
             mb: 4,
             border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
@@ -770,12 +663,12 @@ const DashboardPage = () => {
         >
           <Box sx={{ p: 2, bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)' }}>
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
-              {user?.role?.name === 'admin' ? 'Agent Performance' : `${getDepartmentName()} Department Agent Performance`}
+              {isGlobalViewer(user) ? 'Organization Agent Workload' : `${getDepartmentName()} Department Agent Workload`}
             </Typography>
           </Box>
           <Divider />
           <Grid container>
-            <Grid item xs={12} md={3} sx={{ 
+            <Grid item xs={12} md={3} sx={{
               borderRight: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
             }}>
               <Box sx={{ p: 2 }}>
@@ -794,18 +687,18 @@ const DashboardPage = () => {
                       <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
                     </Box>
                   ) : (
-                    <AgentMetrics 
-                      agent={selectedAgent} 
-                      tickets={agentDashboardData?.tickets || []} 
-                      categoryBreakdown={agentDashboardData?.category_breakdown || []} 
+                    <AgentMetrics
+                      agent={selectedAgent}
+                      tickets={agentDashboardData?.tickets || []}
+                      categoryBreakdown={agentDashboardData?.category_breakdown || []}
                     />
                   )
                 ) : (
-                  <Box sx={{ 
-                    p: 4, 
-                    display: 'flex', 
-                    flexDirection: 'column', 
-                    alignItems: 'center', 
+                  <Box sx={{
+                    p: 4,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
                     justifyContent: 'center',
                     bgcolor: isDarkMode ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.01)',
                     borderRadius: 1
@@ -813,10 +706,10 @@ const DashboardPage = () => {
                     <Typography variant="body1" color="text.secondary" sx={{ mb: 2 }}>
                       Select an agent to view their metrics
                     </Typography>
-                    <Chip 
-                      label="Select an Agent" 
-                      color="primary" 
-                      variant="outlined" 
+                    <Chip
+                      label="Select an Agent"
+                      color="primary"
+                      variant="outlined"
                       sx={{ cursor: 'pointer' }}
                     />
                   </Box>
@@ -829,10 +722,10 @@ const DashboardPage = () => {
 
       {/* Candidate Recent Tickets Section */}
       {user?.role?.name === 'candidate' && (
-        <Paper 
-          elevation={0} 
-          sx={{ 
-            borderRadius: 2, 
+        <Paper
+          elevation={0}
+          sx={{
+            borderRadius: 2,
             overflow: 'hidden',
             mb: 4,
             border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
@@ -845,65 +738,75 @@ const DashboardPage = () => {
           </Box>
           <Divider />
           <Box sx={{ p: 2 }}>
-            <RecentTicketsList 
-              tickets={recentTickets.slice(0, 10)} 
-              emptyMessage="No tickets found" 
+            <RecentTicketsList
+              tickets={recentTickets.slice(0, 10)}
+              emptyMessage="No tickets found"
               showStatus
             />
           </Box>
         </Paper>
       )}
 
-      {/* Agent View - Self Metrics */}
+      {/* Agent / Employee View - Self Metrics */}
       {user?.role?.name === ROLES.AGENT && (
-        <Paper 
-          elevation={0} 
-          sx={{ 
-            borderRadius: 2, 
-            overflow: 'hidden',
-            mb: 4,
-            border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
-          }}
-        >
-          <Box sx={{ p: 2, bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)' }}>
-            <Typography variant="h6" sx={{ fontWeight: 600 }}>
-              My Performance Metrics
-            </Typography>
-          </Box>
-          <Divider />
-          <Box sx={{ p: 2 }}>
-            {loadingAgentData ? (
-              <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}>
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
-              </Box>
-            ) : (
-              <AgentMetrics 
-                agent={user} 
-                tickets={agentDashboardData?.tickets || []} 
-                categoryBreakdown={agentDashboardData?.category_breakdown || []} 
-              />
-            )}
-          </Box>
-        </Paper>
+        <>
+          <Paper
+            elevation={0}
+            sx={{
+              borderRadius: 2,
+              overflow: 'hidden',
+              mb: 4,
+              border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
+            }}
+          >
+            <Box sx={{ p: 2, bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)' }}>
+              <Typography variant="h6" sx={{ fontWeight: 600 }}>
+                My Work Queue Metrics
+              </Typography>
+            </Box>
+            <Divider />
+            <Box sx={{ p: 2 }}>
+              {loadingAgentData ? (
+                <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}>
+                  <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+                </Box>
+              ) : (
+                <AgentMetrics
+                  agent={user}
+                  tickets={agentDashboardData?.tickets || []}
+                  categoryBreakdown={agentDashboardData?.category_breakdown || []}
+                />
+              )}
+            </Box>
+          </Paper>
+
+          <AgentQueueSection
+            user={user}
+            onTicketClaimed={() => {
+              fetchTicketCounts();
+              fetchAgentDashboard(user.id);
+            }}
+          />
+        </>
       )}
     </>
   );
 
   const renderRecentTicketsContent = () => (
-    <Paper 
-      elevation={0} 
-      sx={{ 
-        borderRadius: 2, 
+    <Paper
+      elevation={0}
+      sx={{
+        borderRadius: 2,
         overflow: 'hidden',
         border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
       }}
     >
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
-        <Tabs 
-          value={ticketTab} 
+        <Tabs
+          value={ticketTab}
           onChange={(e, newValue) => setTicketTab(newValue)}
-          sx={{ 
-            px: 2, 
+          sx={{
+            px: 2,
             pt: 1,
             '& .MuiTab-root': {
               minHeight: '48px',
@@ -912,21 +815,21 @@ const DashboardPage = () => {
             }
           }}
         >
-          <Tab 
-            label="Overview" 
-            value="overview" 
-            icon={<Inbox fontSize="small" />} 
+          <Tab
+            label="Overview"
+            value="overview"
+            icon={<Inbox fontSize="small" />}
             iconPosition="start"
           />
-          <Tab 
-            label="All Recent Tickets" 
-            value="all" 
-            icon={<AccessTime fontSize="small" />} 
+          <Tab
+            label="All Recent Tickets"
+            value="all"
+            icon={<AccessTime fontSize="small" />}
             iconPosition="start"
           />
         </Tabs>
       </Box>
-      
+
       {ticketTab === 'overview' ? (
         <Box sx={{ p: 3 }}>
           <Grid container spacing={3}>
@@ -935,9 +838,9 @@ const DashboardPage = () => {
                 <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
                   Recent Open Tickets
                 </Typography>
-                <RecentTicketsList 
-                  tickets={openRecentTickets.slice(0, 5)} 
-                  emptyMessage="No open tickets" 
+                <RecentTicketsList
+                  tickets={openRecentTickets.slice(0, 5)}
+                  emptyMessage="No open tickets"
                 />
               </Box>
             </Grid>
@@ -946,9 +849,9 @@ const DashboardPage = () => {
                 <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
                   Recent In Progress Tickets
                 </Typography>
-                <RecentTicketsList 
-                  tickets={inProgressRecentTickets.slice(0, 5)} 
-                  emptyMessage="No tickets in progress" 
+                <RecentTicketsList
+                  tickets={inProgressRecentTickets.slice(0, 5)}
+                  emptyMessage="No tickets in progress"
                 />
               </Box>
             </Grid>
@@ -959,9 +862,9 @@ const DashboardPage = () => {
           <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
             All Recent Tickets
           </Typography>
-          <RecentTicketsList 
-            tickets={recentTickets.slice(0, 10)} 
-            emptyMessage="No tickets found" 
+          <RecentTicketsList
+            tickets={recentTickets.slice(0, 10)}
+            emptyMessage="No tickets found"
             showStatus
           />
         </Box>
@@ -971,9 +874,9 @@ const DashboardPage = () => {
 
   return (
     <Fade in={true}>
-      <Box 
-        sx={{ 
-          height: '100%', 
+      <Box
+        sx={{
+          height: '100%',
           bgcolor: theme => theme.palette.mode === 'dark' ? 'grey.900' : '#f8f9fe',
           pb: 4
         }}
@@ -990,10 +893,10 @@ const DashboardPage = () => {
               <Box sx={{ display: 'flex', alignItems: 'center' }}>
                 {/* Only show tabs in header for non-candidates */}
                 {user?.role?.name !== 'candidate' && (
-                  <Tabs 
-                    value={mainTab} 
+                  <Tabs
+                    value={mainTab}
                     onChange={(e, newValue) => setMainTab(newValue)}
-                    sx={{ 
+                    sx={{
                       mr: 2,
                       '& .MuiTab-root': {
                         textTransform: 'none',
@@ -1001,24 +904,24 @@ const DashboardPage = () => {
                       }
                     }}
                   >
-                    <Tab 
-                      label="Dashboard" 
-                      value="dashboard" 
-                      icon={<DashboardIcon fontSize="small" />} 
+                    <Tab
+                      label="Dashboard"
+                      value="dashboard"
+                      icon={<DashboardIcon fontSize="small" />}
                       iconPosition="start"
                     />
-                    <Tab 
-                      label="Recent Tickets" 
-                      value="tickets" 
-                      icon={<FormatListBulleted fontSize="small" />} 
+                    <Tab
+                      label="Recent Tickets"
+                      value="tickets"
+                      icon={<FormatListBulleted fontSize="small" />}
                       iconPosition="start"
                     />
                   </Tabs>
                 )}
                 <Tooltip title="Refresh Data">
-                  <IconButton 
-                    onClick={handleRefresh} 
-                    sx={{ 
+                  <IconButton
+                    onClick={handleRefresh}
+                    sx={{
                       bgcolor: theme => theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)',
                       '&:hover': {
                         bgcolor: theme => theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)',
@@ -1053,11 +956,11 @@ const DashboardPage = () => {
 const RecentTicketsList = ({ tickets, emptyMessage, showStatus = false }) => {
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
-  
+
   if (tickets.length === 0) {
     return (
-      <Box sx={{ 
-        p: 3, 
+      <Box sx={{
+        p: 3,
         textAlign: 'center',
         bgcolor: isDarkMode ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.01)',
         borderRadius: 1
@@ -1068,9 +971,9 @@ const RecentTicketsList = ({ tickets, emptyMessage, showStatus = false }) => {
       </Box>
     );
   }
-  
+
   return (
-    <Box sx={{ 
+    <Box sx={{
       bgcolor: isDarkMode ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.01)',
       borderRadius: 1,
     }}>
@@ -1079,9 +982,9 @@ const RecentTicketsList = ({ tickets, emptyMessage, showStatus = false }) => {
           <Fade in={true} style={{ transitionDelay: `${index * 30}ms` }}>
             <Box>
               <Link to={`/tickets/${ticket.id}`} style={{ textDecoration: 'none' }}>
-                <Box sx={{ 
-                  p: 2, 
-                  display: 'flex', 
+                <Box sx={{
+                  p: 2,
+                  display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'flex-start',
                   transition: 'all 0.2s ease-in-out',
@@ -1100,7 +1003,7 @@ const RecentTicketsList = ({ tickets, emptyMessage, showStatus = false }) => {
                         {new Date(ticket.created_at).toLocaleDateString()}
                       </Typography>
                     </Box>
-                    <Typography variant="body2" sx={{ 
+                    <Typography variant="body2" sx={{
                       fontWeight: 500,
                       mb: 0.5,
                       display: '-webkit-box',
@@ -1111,7 +1014,7 @@ const RecentTicketsList = ({ tickets, emptyMessage, showStatus = false }) => {
                       {ticket.title?.substring(0, 200)}
                       {ticket.title?.length > 200 ? '...' : ''}
                     </Typography>
-                    <Typography variant="body2" color="text.secondary" sx={{ 
+                    <Typography variant="body2" color="text.secondary" sx={{
                       display: '-webkit-box',
                       WebkitLineClamp: 2,
                       WebkitBoxOrient: 'vertical',
@@ -1122,10 +1025,10 @@ const RecentTicketsList = ({ tickets, emptyMessage, showStatus = false }) => {
                     </Typography>
                   </Box>
                   {showStatus && (
-                    <Chip 
-                      label={ticket.status.name} 
+                    <Chip
+                      label={ticket.status.name}
                       size="small"
-                      sx={{ 
+                      sx={{
                         bgcolor: getStatusColor(ticket.status.name, 0.1),
                         color: getStatusColor(ticket.status.name, 1),
                         fontWeight: 500,
@@ -1155,7 +1058,7 @@ const getStatusColor = (status, opacity = 1) => {
     'closed': `rgba(76, 175, 80, ${opacity})`,
     'not-applicable': `rgba(158, 158, 158, ${opacity})`
   };
-  
+
   return colors[status] || colors['open'];
 };
 

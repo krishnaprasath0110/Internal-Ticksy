@@ -1,1279 +1,978 @@
 from sqlalchemy.orm import Session, joinedload
-from fastapi import HTTPException, status
+from sqlalchemy import func, and_, or_, case
+from datetime import datetime, timezone, timedelta
+from typing import List, Dict, Optional
+import math
+
+from app.db.session import transactional
 from app.db.models.ticket import Ticket
 from app.db.models.user import User
-from app.db.models.status import Status
 from app.db.models.role import Role
-from app.db.models.user_category import UserCategory
-from app.db.models.user_department import UserDepartment
 from app.db.models.category import Category
-from app.db.models.disposition import Disposition
-from app.db.models.issue_type import IssueType
-from app.db.models.user_batch import UserBatch
-from app.db.models.batch import Batch
-from app.db.models.program import Program
-from app.db.models.university import University
+from app.db.models.department import Department
+from app.db.models.team import Team
+from app.db.models.status import Status
 from app.db.models.thread import Thread
+from app.db.models.ticket_activity import TicketActivity
+from app.db.models.notification import Notification
 from app.schemas.ticket_schema import TicketCreate
-from typing import List, Dict
-from datetime import datetime, timedelta, timezone
 from app.services.email_service import EmailService
-from app.core.config import settings
-import logging
-from sqlalchemy import func, and_, or_, extract, case, exists, select
-from app.repositories.status_filters import status_is_open, status_is_in_progress, status_is_closed_or_na, status_is_not_applicable, status_is_closed_only
-
-logger = logging.getLogger(__name__)
-
-
-def apply_creator_program_batch_filter(query, program_id: int = None, batch_id: int = None):
-    """Filter tickets by the creator's program or batch (user_batches)."""
-    if not program_id and not batch_id:
-        return query
-    if batch_id:
-        creator_match = exists(
-            select(1)
-            .select_from(UserBatch)
-            .where(
-                UserBatch.user_id == Ticket.created_by,
-                UserBatch.batch_id == batch_id,
-            )
-        )
-    else:
-        creator_match = exists(
-            select(1)
-            .select_from(UserBatch)
-            .join(Batch, UserBatch.batch_id == Batch.id)
-            .where(
-                UserBatch.user_id == Ticket.created_by,
-                Batch.program_id == program_id,
-            )
-        )
-    return query.filter(creator_match)
-
-
-def apply_creator_program_batch_join_filter(query, program_id: int = None, batch_id: int = None):
-    """
-    Join-based program/batch filter for ticket row queries.
-    Matches ticket list filtering (creator's user_batches).
-    """
-    if not program_id and not batch_id:
-        return query
-    query = query.join(UserBatch, Ticket.created_by == UserBatch.user_id)
-    if batch_id:
-        query = query.filter(UserBatch.batch_id == batch_id)
-    if program_id:
-        query = query.join(Batch, UserBatch.batch_id == Batch.id)
-        query = query.filter(Batch.program_id == program_id)
-    return query.distinct()
-
-
-def _first_agent_response_subquery(db: Session):
-    """First agent thread timestamp per ticket (for FRT bucket filtering)."""
-    return (
-        db.query(
-            Thread.ticket_id,
-            func.min(Thread.created_at).label('first_response_at'),
-        )
-        .join(User, Thread.user_id == User.id)
-        .join(Role, User.role_id == Role.id)
-        .filter(Role.name == 'agent')
-        .group_by(Thread.ticket_id)
-        .subquery('fr')
-    )
-
-
-def _normalize_frt_bucket(frt_bucket: str) -> str:
-    if not frt_bucket:
-        return ''
-    return frt_bucket.replace('frt_', '').lower()
-
-
-def _apply_frt_bucket_filter(query, db: Session, frt_bucket: str):
-    """Filter active tickets by first-response-time SLA bucket (matches dashboard)."""
-    bucket = _normalize_frt_bucket(frt_bucket)
-    if bucket not in ('low', 'medium', 'high', 'breached'):
-        return query
-
-    first_response_sq = _first_agent_response_subquery(db)
-    effective_hours = extract(
-        'epoch',
-        func.coalesce(first_response_sq.c.first_response_at, func.now()) - Ticket.created_at,
-    ) / 3600.0
-
-    query = query.outerjoin(first_response_sq, Ticket.id == first_response_sq.c.ticket_id)
-    query = query.filter(Ticket.created_at.isnot(None))
-
-    if bucket == 'low':
-        query = query.filter(effective_hours < 12)
-    elif bucket == 'medium':
-        query = query.filter(and_(effective_hours >= 12, effective_hours < 20))
-    elif bucket == 'high':
-        query = query.filter(and_(effective_hours >= 20, effective_hours <= 24))
-    elif bucket == 'breached':
-        query = query.filter(effective_hours > 24)
-
-    return query
-
-
-def _apply_closure_sla_filter(query, closure_sla: str):
-    """
-    Filter active tickets by closure SLA bucket (matches dashboard).
-    closure_sla format: 'resolution_72h:low' or 'academic_affairs_120h:breached'
-    """
-    if not closure_sla or ':' not in closure_sla:
-        return query
-
-    scheme, bucket = closure_sla.split(':', 1)
-    bucket = bucket.lower()
-    if bucket not in ('low', 'medium', 'high', 'breached'):
-        return query
-
-    from app.db.models.department import Department
-
-    age_hours = extract('epoch', func.now() - Ticket.created_at) / 3600.0
-    is_120h_sla = exists(
-        select(1)
-        .select_from(Category)
-        .join(Department, Category.department_id == Department.id)
-        .where(
-            Category.id == Ticket.category_id,
-            Department.name.ilike('%academic affairs%'),
-        )
-    )
-
-    query = query.filter(Ticket.created_at.isnot(None))
-
-    if scheme == 'resolution_72h':
-        query = query.filter(~is_120h_sla)
-        if bucket == 'low':
-            query = query.filter(age_hours < 36)
-        elif bucket == 'medium':
-            query = query.filter(and_(age_hours >= 36, age_hours < 60))
-        elif bucket == 'high':
-            query = query.filter(and_(age_hours >= 60, age_hours <= 72))
-        elif bucket == 'breached':
-            query = query.filter(age_hours > 72)
-    elif scheme == 'academic_affairs_120h':
-        query = query.filter(is_120h_sla)
-        if bucket == 'low':
-            query = query.filter(age_hours < 60)
-        elif bucket == 'medium':
-            query = query.filter(and_(age_hours >= 60, age_hours < 96))
-        elif bucket == 'high':
-            query = query.filter(and_(age_hours >= 96, age_hours <= 120))
-        elif bucket == 'breached':
-            query = query.filter(age_hours > 120)
-
-    return query
-
-
-def build_ticket_agent_mapping_subquery(db: Session):
-    """
-    Build a ticket->agent mapping subquery that matches Ticksy's assignment visibility:
-    - If Ticket.assigned_to is set: that single agent is mapped.
-    - If Ticket.assigned_to is NULL (auto-assigned):
-        - Prefer agents who match BOTH (ticket.category_id) AND (creator's batch_id).
-        - If creator has no batch OR no batch-matching agents exist for that ticket+category,
-          fall back to all agents in the category.
-    Result columns: ticket_id, agent_id
-    """
-    # Creator's (first) batch per user (a user might have multiple; we consistently pick min)
-    creator_batch_sq = (
-        db.query(
-            UserBatch.user_id.label("user_id"),
-            func.min(UserBatch.batch_id).label("batch_id"),
-        )
-        .group_by(UserBatch.user_id)
-        .subquery("creator_batch")
-    )
-
-    # Active agents for category + batch
-    agent_cat_batch_sq = (
-        db.query(
-            User.id.label("agent_id"),
-            UserCategory.category_id.label("category_id"),
-            UserBatch.batch_id.label("batch_id"),
-        )
-        .join(Role, User.role_id == Role.id)
-        .join(UserCategory, User.id == UserCategory.user_id)
-        .join(UserBatch, User.id == UserBatch.user_id)
-        .filter(Role.name == "agent", User.is_active == True)
-        .subquery("agent_cat_batch")
-    )
-
-    # Active agents for category (category-only fallback)
-    agent_cat_sq = (
-        db.query(
-            User.id.label("agent_id"),
-            UserCategory.category_id.label("category_id"),
-        )
-        .join(Role, User.role_id == Role.id)
-        .join(UserCategory, User.id == UserCategory.user_id)
-        .filter(Role.name == "agent", User.is_active == True)
-        .subquery("agent_cat")
-    )
-
-    # 1) Manually assigned tickets
-    assigned_q = db.query(
-        Ticket.id.label("ticket_id"),
-        Ticket.assigned_to.label("agent_id"),
-    ).filter(Ticket.assigned_to.isnot(None))
-
-    # 2) Auto-assigned tickets that have at least one batch+category agent match
-    unassigned_batch_q = (
-        db.query(
-            Ticket.id.label("ticket_id"),
-            agent_cat_batch_sq.c.agent_id.label("agent_id"),
-        )
-        .select_from(Ticket)
-        .outerjoin(creator_batch_sq, creator_batch_sq.c.user_id == Ticket.created_by)
-        .join(
-            agent_cat_batch_sq,
-            and_(
-                agent_cat_batch_sq.c.category_id == Ticket.category_id,
-                agent_cat_batch_sq.c.batch_id == creator_batch_sq.c.batch_id,
-            ),
-        )
-        .filter(Ticket.assigned_to.is_(None))
-    )
-
-    # Tickets that actually have batch+category agents (used to exclude from fallback)
-    has_batch_agents_sq = (
-        db.query(Ticket.id.label("ticket_id"))
-        .select_from(Ticket)
-        .outerjoin(creator_batch_sq, creator_batch_sq.c.user_id == Ticket.created_by)
-        .join(
-            agent_cat_batch_sq,
-            and_(
-                agent_cat_batch_sq.c.category_id == Ticket.category_id,
-                agent_cat_batch_sq.c.batch_id == creator_batch_sq.c.batch_id,
-            ),
-        )
-        .filter(Ticket.assigned_to.is_(None))
-        .distinct()
-        .subquery("has_batch_agents")
-    )
-
-    # 3) Auto-assigned fallback: creator has no batch OR no batch+category agents exist
-    unassigned_fallback_q = (
-        db.query(
-            Ticket.id.label("ticket_id"),
-            agent_cat_sq.c.agent_id.label("agent_id"),
-        )
-        .select_from(Ticket)
-        .outerjoin(creator_batch_sq, creator_batch_sq.c.user_id == Ticket.created_by)
-        .join(agent_cat_sq, agent_cat_sq.c.category_id == Ticket.category_id)
-        .outerjoin(has_batch_agents_sq, has_batch_agents_sq.c.ticket_id == Ticket.id)
-        .filter(Ticket.assigned_to.is_(None))
-        .filter(or_(creator_batch_sq.c.batch_id.is_(None), has_batch_agents_sq.c.ticket_id.is_(None)))
-    )
-
-    # NOTE: SQLAlchemy unions sometimes expose column keys based on the first selectable,
-    # but depending on dialect/version the second column may not be reachable as `.c.agent_id`
-    # even if labeled. We normalize by re-selecting the first two columns by position
-    # and labeling them explicitly as `ticket_id` and `agent_id`.
-    tam_u = assigned_q.union_all(unassigned_batch_q).union_all(unassigned_fallback_q).subquery("tam_u")
-    tam_cols = list(tam_u.c)
-    tam = (
-        db.query(
-            tam_cols[0].label("ticket_id"),
-            tam_cols[1].label("agent_id"),
-        )
-        .subquery("tam")
-    )
-    return tam
+from app.repositories import settings_repository
+from fastapi import HTTPException, status
 
 
 def normalize_datetime(dt):
-    """Ensure datetime objects are timezone-aware for accurate calculations."""
     if dt is None:
         return None
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
-    return dt
+    return dt.astimezone(timezone.utc)
+
 
 def get_default_status(db: Session) -> Status:
-    """Get the default 'open' status for new tickets"""
-    return db.query(Status).filter(Status.name == "open").first()
+    st = db.query(Status).filter(Status.name == "open").first()
+    if not st:
+        st = db.query(Status).order_by(Status.id.asc()).first()
+    return st
 
-def get_default_agent(db: Session, category_id: int) -> User:
-    """Get the first active agent assigned to the category"""
-    agent = (db.query(User)
-            .join(User.role)
-            .join(User.user_categories)
-            .options(
-                joinedload(User.role),
-                joinedload(User.user_departments).joinedload(UserDepartment.department),
-                joinedload(User.user_categories).joinedload(UserCategory.category)
-            )
-            .filter(
-                Role.name == "agent",
-                User.is_active == True,
-                UserCategory.category_id == category_id
-            )
-            .first())
-    
-    if not agent:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No active agent found for category {category_id}"
+
+def get_department_resolvers(db: Session, department_id: int, team_id: Optional[int] = None) -> List[User]:
+    """
+    Return active resolvers (agents, supervisors, managers) in the target department.
+    When team_id is provided and that team has active resolvers, narrow notifications/list
+    to ONLY that sub-team (+ unassigned department-managers) so other course supervisors aren't spammed.
+    """
+    if not department_id:
+        return []
+    resolvers = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .options(joinedload(User.role), joinedload(User.department), joinedload(User.team))
+        .filter(
+            User.department_id == department_id,
+            User.is_active == True,
+            Role.name.in_(["agent", "department-manager"]),
         )
-    return agent
-
-def get_agent_by_batch_and_category(db: Session, batch_id: int, category_id: int) -> User:
-    """Get the first active agent assigned to the batch and category"""
-    agent = (db.query(User)
-            .join(User.role)
-            .join(User.user_batches)
-            .join(User.user_categories)
-            .options(
-                joinedload(User.role),
-                joinedload(User.user_departments).joinedload(UserDepartment.department),
-                joinedload(User.user_categories).joinedload(UserCategory.category)
-            )
-            .filter(
-                Role.name == "agent",
-                User.is_active == True,
-                UserBatch.batch_id == batch_id,
-                UserCategory.category_id == category_id
-            )
-            .first())
-    
-    if not agent:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No active agent found for batch {batch_id} and category {category_id}"
-        )
-    return agent
-
-def get_agents_by_batch_and_category(db: Session, batch_id: int, category_id: int) -> List[User]:
-    """Get all active agents assigned to both a specific batch and category"""
-    agents = (db.query(User)
-            .join(User.role)
-            .join(User.user_batches)
-            .join(User.user_categories)
-            .options(
-                joinedload(User.role),
-                joinedload(User.user_departments).joinedload(UserDepartment.department),
-                joinedload(User.user_categories).joinedload(UserCategory.category)
-            )
-            .filter(
-                Role.name == "agent",
-                User.is_active == True,
-                UserBatch.batch_id == batch_id,
-                UserCategory.category_id == category_id
-            )
-            .all())
-    
-    return agents
-
-def create_ticket(ticket: TicketCreate, current_user_id: int, db: Session) -> Dict:
-    """Create a new ticket without assigning to specific agent"""
-    try:
-        # Get the user creating the ticket
-        creator = db.query(User).filter(User.id == current_user_id).first()
-        if not creator:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="User not found"
-            )
-        
-        # Create new ticket without assigned_to (will be null)
-        db_ticket = Ticket(
-            title=ticket.title,
-            description=ticket.description,
-            category_id=ticket.category_id,
-            status_id=ticket.status_id,
-            created_by=current_user_id,
-            assigned_to=None,  # Keep null - don't assign to specific agent
-            priority='low',  # Default priority is low
-            attachments=ticket.attachments if hasattr(ticket, 'attachments') else None,
-            email_message_id=ticket.email_message_id if hasattr(ticket, 'email_message_id') else None
-        )
-        
-        db.add(db_ticket)
-        db.commit()
-        db.refresh(db_ticket)
-        
-        # Reload ticket with relationships
-        db_ticket = db.query(Ticket).options(
-            joinedload(Ticket.creator),
-            joinedload(Ticket.assignee),
-            joinedload(Ticket.category),
-            joinedload(Ticket.status)
-        ).filter(Ticket.id == db_ticket.id).first()
-        
-        return format_ticket(db_ticket, db)
-        
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(e)
-        )
-
-def get_all_tickets(db: Session) -> list[Ticket]:
-    return db.query(Ticket).all().order_by(Ticket.id.desc())
-
-def get_ticket_by_id(ticket_id: int, db: Session) -> Ticket:
-    """Get a ticket by ID with all relationships loaded"""
-    ticket = (db.query(Ticket)
-            .options(
-                joinedload(Ticket.creator),
-                joinedload(Ticket.assignee),
-                joinedload(Ticket.category),
-                joinedload(Ticket.status)
-            )
-            .filter(Ticket.id == ticket_id)
-            .first())
-    
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
-    
-    return format_ticket(ticket, db)
-
-def get_all_tickets_by_user_id(user_id: int, db: Session) -> list[Ticket]:
-    return db.query(Ticket).filter(Ticket.created_by == user_id).order_by(Ticket.id.desc()).all()
-
-def get_assigned_tickets(agent_id: int, db: Session) -> List[Dict]:
-    """Get tickets directly assigned to an agent."""
-    tickets = (
-        db.query(Ticket)
-        .filter(Ticket.assigned_to == agent_id)
+        .order_by(User.name.asc())
         .all()
     )
-    return [format_ticket(ticket, db) for ticket in tickets]
+    if team_id:
+        team_matched = [u for u in resolvers if u.team_id == team_id]
+        if team_matched:
+            dept_wide_managers = [
+                u for u in resolvers
+                if u.team_id is None and u.role and u.role.name == "department-manager"
+            ]
+            seen_ids = set()
+            scoped = []
+            for u in team_matched + dept_wide_managers:
+                if u.id not in seen_ids:
+                    seen_ids.add(u.id)
+                    scoped.append(u)
+            return scoped
+    return resolvers
 
-def update_ticket_status(ticket_id: int, status_id: int, db: Session) -> Ticket | None:
-    # Get the ticket
-    ticket = get_ticket_by_id(ticket_id, db)
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
-    
-    # Get the new status
-    new_status = db.query(Status).filter(Status.id == status_id).first()
-    if not new_status:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Status {status_id} not found"
-        )
-    
-    # Update status
-    ticket.status = new_status.description
-    db.commit()
-    db.refresh(ticket)
-    return ticket
 
-def update_ticket_status_by_id(ticket_id: int, status_id: int, closed_by_user_id: int, db: Session) -> Dict:
-    """Update ticket status using status_id and track who closed it"""
-    from datetime import datetime
-    
-    # Get the ticket with relationships
-    ticket = (db.query(Ticket)
-            .options(
-                joinedload(Ticket.creator),
-                joinedload(Ticket.assignee),
-                joinedload(Ticket.category),
-                joinedload(Ticket.status)
-            )
-            .filter(Ticket.id == ticket_id)
-            .first())
-            
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
-    
-    # Get the new status
-    new_status = db.query(Status).filter(Status.id == status_id).first()
-    if not new_status:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Status with id {status_id} not found"
-        )
-    
-    # Update status
-    ticket.status_id = new_status.id
-    
-    # If status is "closed", set closed_by and closed_at
-    if new_status.name.lower() == 'closed':
-        ticket.closed_by = closed_by_user_id
-        ticket.closed_at = datetime.utcnow()
-    
-    db.commit()
-    db.refresh(ticket)
-    
-    # Format and return updated ticket
-    return format_ticket(ticket, db)
+def get_initial_group_agents(db: Session) -> List[User]:
+    """Return active users belonging to Stage 1 Initial Support Group."""
+    return (
+        db.query(User)
+        .options(joinedload(User.role), joinedload(User.department), joinedload(User.team))
+        .filter(User.is_active == True, User.is_initial_agent == True)
+        .order_by(User.name.asc())
+        .all()
+    )
 
-def reassign_ticket(ticket_id: int, category_id: int, db: Session) -> Dict:
-    """Reassign a ticket to a new category and automatically assign to an agent in that category"""
-    # Get the ticket with relationships
-    ticket = (db.query(Ticket)
-            .options(
-                joinedload(Ticket.creator),
-                joinedload(Ticket.assignee),
-                joinedload(Ticket.category),
-                joinedload(Ticket.status)
-            )
-            .filter(Ticket.id == ticket_id)
-            .first())
-            
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
-    
-    # Get new category and its agents
-    new_category = (db.query(Category)
-                .filter(Category.id == category_id)
-                .first())
-                
-    if not new_category:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Category {category_id} not found"
-        )
 
-    # Find available agents in the category
-    available_agents = (db.query(User)
-                     .join(Role, User.role_id == Role.id)
-                     .join(UserCategory, User.id == UserCategory.user_id)
-                     .filter(
-                         UserCategory.category_id == category_id,
-                         Role.name.in_(['agent']),
-                         User.is_active == True
-                     )
-                     .all())
+def get_category_agents(db: Session, category_id: int, team_id: Optional[int] = None) -> List[User]:
+    """Get active resolvers in the category's department (optionally scoped to a team)."""
+    category = db.query(Category).filter(Category.id == category_id).first()
+    if not category:
+        return []
+    return get_department_resolvers(db, category.department_id, team_id=team_id)
 
-    if not available_agents:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No available agents found in category {category_id}"
-        )
 
-    # Simple round-robin assignment - get agent with least number of active tickets
-    agent_ticket_counts = []
-    for agent in available_agents:
-        active_tickets = (db.query(func.count(Ticket.id))
-                       .filter(
-                           Ticket.assigned_to == agent.id,
-                           Ticket.status_id != 4  # Assuming 4 is 'closed' status
-                       )
-                       .scalar())
-        agent_ticket_counts.append((agent, active_tickets))
+def _format_user_basic(user: Optional[User]) -> Optional[Dict]:
+    if not user:
+        return None
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "department_id": user.department_id,
+        "department_name": user.department.name if getattr(user, "department", None) else None,
+        "team_id": user.team_id,
+        "team_name": user.team.name if getattr(user, "team", None) else None,
+        "batch_info": None,
+    }
 
-    # Sort by ticket count and get agent with least tickets
-    selected_agent = min(agent_ticket_counts, key=lambda x: x[1])[0]
-    
-    # Update assignment
-    ticket.category_id = category_id
-    ticket.assigned_to = selected_agent.id
-    db.commit()
-    db.refresh(ticket)
-    
-    # Format and return updated ticket
-    return format_ticket(ticket, db)
-
-def assign_ticket_to_agent(ticket_id: int, agent_id: int, db: Session) -> Dict:
-    """Manually assign a ticket to a specific agent"""
-    try:
-        # Get the ticket
-        ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-        if not ticket:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Ticket {ticket_id} not found"
-            )
-        
-        # Update assigned_to field
-        ticket.assigned_to = agent_id
-        ticket.updated_at = datetime.utcnow()
-        
-        db.commit()
-        db.refresh(ticket)
-        
-        # Reload ticket with relationships
-        ticket = db.query(Ticket).options(
-            joinedload(Ticket.creator),
-            joinedload(Ticket.assignee),
-            joinedload(Ticket.category),
-            joinedload(Ticket.status)
-        ).filter(Ticket.id == ticket_id).first()
-        
-        logger.info(f"✓ Manually assigned ticket {ticket_id} to agent {agent_id}")
-        
-        return format_ticket(ticket, db)
-        
-    except Exception as e:
-        db.rollback()
-        logger.error(f"Error assigning ticket {ticket_id} to agent {agent_id}: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(e)
-        )
-
-def get_category_agents(db: Session, category_id: int) -> List[User]:
-    """Get all active agents assigned to a category"""
-    agents = (db.query(User)
-            .join(User.role)
-            .join(User.user_categories)
-            .options(
-                joinedload(User.role),
-                joinedload(User.user_departments).joinedload(UserDepartment.department),
-                joinedload(User.user_categories).joinedload(UserCategory.category)
-            )
-            .filter(
-                Role.name == "agent",
-                User.is_active == True,
-                UserCategory.category_id == category_id
-            )
-            .all())
-    
-    return agents
 
 def format_ticket(ticket: Ticket, db: Session = None) -> Dict:
-    """Format ticket data according to schema requirements"""
-    created_by_user = ticket.creator if hasattr(ticket, 'creator') else None
-    assigned_to_user = ticket.assignee if hasattr(ticket, 'assignee') else None
-    
-    # Get creator's batch, program, and university info (single query with eager loading)
-    creator_batch_info = None
-    user_batch = None
-    
-    if db and created_by_user:
-        user_batch = db.query(UserBatch).options(
-            joinedload(UserBatch.batch).joinedload(Batch.program).joinedload(Program.university)
-        ).filter(UserBatch.user_id == created_by_user.id).first()
-        
-        if user_batch and user_batch.batch:
-            batch = user_batch.batch
-            program = batch.program
-            university = program.university
-            
-            creator_batch_info = {
-                "batch_id": batch.id,
-                "batch_name": batch.name,
-                "program_id": program.id if program else None,
-                "program_name": program.name if program else None,
-                "university_id": university.id if university else None,
-                "university_name": university.name if university else None,
-            }
-        else:
-            logger.warning(f"No batch found for user {created_by_user.id}")
-    
-    # Get agents for this ticket based on creator's batch and category
-    category_agents = []
-    if db and ticket.category_id and created_by_user:
-        if user_batch:
-            # Creator is in a batch - try to get agents for that batch + category
-            agents = get_agents_by_batch_and_category(db, user_batch.batch_id, ticket.category_id)
-            
-            if not agents:
-                agents = get_category_agents(db, ticket.category_id)
-        else:
-            # Creator not in batch - get all agents for category
-            agents = get_category_agents(db, ticket.category_id)
-        
-        category_agents = [
-            {
-                "id": agent.id,
-                "name": agent.name,
-                "email": agent.email
-            }
-            for agent in agents
-        ]
+    """Format a Ticket ORM object into the dictionary expected by TicketResponse."""
+    dept_resolvers = []
+    if db and ticket.department_id:
+        resolvers = get_department_resolvers(db, ticket.department_id, team_id=ticket.team_id)
+        dept_resolvers = [_format_user_basic(u) for u in resolvers]
+    elif db and ticket.category_id:
+        resolvers = get_category_agents(db, ticket.category_id, team_id=ticket.team_id)
+        dept_resolvers = [_format_user_basic(u) for u in resolvers]
 
     return {
         "id": ticket.id,
         "title": ticket.title,
         "description": ticket.description,
+        "attachments": ticket.attachments or [],
+        "created_by": _format_user_basic(ticket.creator),
+        "assigned_to": _format_user_basic(ticket.assignee),
+        "category_agents": dept_resolvers,
+        "created_at": ticket.created_at,
+        "updated_at": ticket.updated_at,
+        "closed_at": ticket.closed_at,
+        "archived_at": ticket.archived_at,
+        "department_id": ticket.department_id,
+        "department": {
+            "id": ticket.department.id,
+            "name": ticket.department.name,
+        } if getattr(ticket, "department", None) else None,
+        "team_id": ticket.team_id,
+        "team_name": ticket.team.name if getattr(ticket, "team", None) else None,
+        "routing_stage": getattr(ticket, "routing_stage", None) or "departmental",
+        "source_email_account_id": getattr(ticket, "source_email_account_id", None),
+        "sender_email": getattr(ticket, "sender_email", None),
+        "sender_name": getattr(ticket, "sender_name", None),
+        "email_message_id": getattr(ticket, "email_message_id", None),
+        "email_received_at": getattr(ticket, "email_received_at", None),
         "category": {
             "id": ticket.category.id,
             "name": ticket.category.name,
             "description": ticket.category.description,
             "department_id": ticket.category.department_id,
-            "tat_minutes": ticket.category.tat_minutes
-        },
+            "tat_minutes": ticket.category.tat_minutes,
+            "is_active": ticket.category.is_active,
+        } if ticket.category else None,
         "status": {
             "id": ticket.status.id,
             "name": ticket.status.name,
-            "description": ticket.status.description
+            "description": ticket.status.description,
         } if ticket.status else None,
-        "issue_type": {
-            "id": ticket.issue_type.id,
-            "name": ticket.issue_type.name,
-            "description": ticket.issue_type.description,
-            "is_active": ticket.issue_type.is_active,
-            "dispositions": []
-        } if ticket.issue_type else None,
-        "disposition": {
-            "id": ticket.disposition.id,
-            "issue_type_id": ticket.disposition.issue_type_id,
-            "name": ticket.disposition.name,
-            "description": ticket.disposition.description,
-            "is_active": ticket.disposition.is_active,
-        } if ticket.disposition else None,
-        "attachments": ticket.attachments,
-        "is_delayed": ticket.is_delayed,
-        "created_by": {
-            "id": created_by_user.id,
-            "name": created_by_user.name,
-            "email": created_by_user.email,
-            "batch_info": creator_batch_info
-        } if created_by_user else None,
-        "assigned_to": {
-            "id": assigned_to_user.id,
-            "name": assigned_to_user.name,
-            "email": assigned_to_user.email
-        } if assigned_to_user else None,
-        "category_agents": category_agents,  # All agents in the category
-        "priority": ticket.priority,  # Priority: 'high', 'medium', 'low'
-        "created_at": ticket.created_at,
-        "updated_at": ticket.updated_at
+        "issue_type": None,
+        "disposition": None,
+        "is_delayed": bool(ticket.is_delayed),
+        "is_archived": bool(getattr(ticket, "is_archived", False)),
+        "priority": ticket.priority or "medium",
     }
+
+
+def _base_ticket_query(db: Session):
+    return db.query(Ticket).options(
+        joinedload(Ticket.creator).joinedload(User.department),
+        joinedload(Ticket.creator).joinedload(User.team),
+        joinedload(Ticket.assignee).joinedload(User.department),
+        joinedload(Ticket.assignee).joinedload(User.team),
+        joinedload(Ticket.category),
+        joinedload(Ticket.status),
+        joinedload(Ticket.department),
+        joinedload(Ticket.team),
+    )
+
+
+def _log_activity(db: Session, ticket_id: int, user_id: Optional[int], action: str, old_val: Optional[str], new_val: Optional[str]) -> None:
+    db.add(TicketActivity(
+        ticket_id=ticket_id,
+        user_id=user_id,
+        action=action,
+        old_value=old_val,
+        new_value=new_val,
+    ))
+
+
+def _create_notification(db: Session, user_id: int, ticket_id: int, title: str, message: str) -> None:
+    if not user_id:
+        return
+    db.add(Notification(
+        user_id=user_id,
+        ticket_id=ticket_id,
+        title=title,
+        message=message,
+    ))
+
+
+def create_ticket(ticket: TicketCreate, current_user_id: Optional[int], db: Session) -> Dict:
+    category = None
+    if ticket.category_id is not None:
+        category = db.query(Category).filter(Category.id == ticket.category_id).first()
+        if not category:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
+
+    target_dept_id = ticket.department_id or (category.department_id if category else None)
+    routing_stage = "departmental" if target_dept_id else "initial_triage"
+
+    target_team_id = getattr(ticket, "team_id", None)
+    if target_team_id is not None:
+        if not target_dept_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Department is required when selecting a course/program")
+        team_obj = db.query(Team).filter(Team.id == target_team_id, Team.is_active == True).first()
+        if not team_obj:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active course/program not found")
+        if team_obj.department_id != target_dept_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Course/program does not belong to target department")
+
+    default_status = get_default_status(db)
+    status_id = ticket.status_id or (default_status.id if default_status else 1)
+
+    with transactional(db):
+        db_ticket = Ticket(
+            title=ticket.title,
+            description=ticket.description,
+            attachments=ticket.attachments or [],
+            created_by=current_user_id,
+            department_id=target_dept_id,
+            team_id=target_team_id,
+            category_id=ticket.category_id,
+            status_id=status_id,
+            priority=(ticket.priority or "medium").lower(),
+            routing_stage=routing_stage,
+            is_delayed=False,
+        )
+        db.add(db_ticket)
+        db.flush()
+        _log_activity(db, db_ticket.id, current_user_id, "TICKET_CREATED", None, f"stage={routing_stage},dept={target_dept_id}")
+        if routing_stage == "initial_triage":
+            for init_agent in get_initial_group_agents(db):
+                _create_notification(
+                    db,
+                    init_agent.id,
+                    db_ticket.id,
+                    f"New Initial Triage Ticket #{db_ticket.id}",
+                    f"Created in Initial Support Group queue: {db_ticket.title}",
+                )
+
+    return get_ticket_by_id(db_ticket.id, db)
+
+
+def get_all_tickets(db: Session) -> List[Ticket]:
+    return _base_ticket_query(db).order_by(Ticket.created_at.desc()).all()
+
+
+def get_ticket_by_id(ticket_id: int, db: Session) -> Dict:
+    ticket = _base_ticket_query(db).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    return format_ticket(ticket, db)
+
+
+def get_ticket_activity(ticket_id: int, db: Session) -> List[Dict]:
+    rows = (
+        db.query(TicketActivity)
+        .options(joinedload(TicketActivity.user))
+        .filter(TicketActivity.ticket_id == ticket_id)
+        .order_by(TicketActivity.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "ticket_id": r.ticket_id,
+            "user_id": r.user_id,
+            "user_name": r.user.name if r.user else "System",
+            "action": r.action,
+            "old_value": r.old_value,
+            "new_value": r.new_value,
+            "created_at": r.created_at,
+        }
+        for r in rows
+    ]
+
+
+def get_all_tickets_by_user_id(user_id: int, db: Session) -> List[Ticket]:
+    return (
+        _base_ticket_query(db)
+        .filter(Ticket.created_by == user_id)
+        .order_by(Ticket.created_at.desc())
+        .all()
+    )
+
+
+def get_assigned_tickets(agent_id: int, db: Session) -> List[Dict]:
+    tickets = (
+        _base_ticket_query(db)
+        .filter(Ticket.assigned_to == agent_id)
+        .order_by(Ticket.created_at.desc())
+        .all()
+    )
+    return [format_ticket(t, db) for t in tickets]
+
+
+def update_ticket_status(ticket_id: int, status_id: int, db: Session) -> Optional[Ticket]:
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        return None
+    with transactional(db):
+        ticket.status_id = status_id
+        ticket.updated_at = datetime.now(timezone.utc)
+    return get_ticket_by_id(ticket_id, db)
+
+
+def update_ticket_status_by_id(
+    ticket_id: int,
+    status_id: int,
+    closed_by_user_id: int,
+    db: Session,
+    closing_reason: Optional[str] = None
+) -> Optional[Dict]:
+    ticket = db.query(Ticket).options(joinedload(Ticket.status)).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        return None
+
+    new_status = db.query(Status).filter(Status.id == status_id).first()
+    if not new_status:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Status not found")
+
+    old_status_name = ticket.status.name if ticket.status else "unknown"
+
+    with transactional(db):
+        ticket.status_id = status_id
+        ticket.updated_at = datetime.now(timezone.utc)
+
+        if new_status.name.lower() in ["closed", "resolved"]:
+            ticket.closed_by = closed_by_user_id
+            ticket.closed_at = datetime.now(timezone.utc)
+
+        msg = f"Ticket status changed from {old_status_name} to {new_status.name}"
+        if closing_reason:
+            msg += f". Reason: {closing_reason}"
+
+        db.add(Thread(ticket_id=ticket.id, user_id=closed_by_user_id, message=msg, is_system=True))
+        _log_activity(db, ticket.id, closed_by_user_id, "STATUS_CHANGED", old_status_name, new_status.name)
+
+        if ticket.created_by != closed_by_user_id:
+            _create_notification(
+                db,
+                ticket.created_by,
+                ticket.id,
+                f"Ticket #{ticket.id} status updated",
+                msg,
+            )
+
+    return get_ticket_by_id(ticket_id, db)
+
+
+def route_ticket(
+    ticket_id: int,
+    department_id: int,
+    db: Session,
+    agent_id: Optional[int] = None,
+    team_id: Optional[int] = None,
+    reason: Optional[str] = None,
+    actor_user_id: Optional[int] = None,
+    reopen_if_closed: bool = False,
+) -> Optional[Dict]:
+    """
+    Two-mode Stage 2/3 ticket routing:
+    - Mandatory target `department_id`.
+    - Mode 1 (`agent_id` set): validates active agent belongs to `department_id` (and `team_id` if applicable) and assigns directly.
+    - Mode 2 (`agent_id` None): assigns ticket to the Department Unassigned Queue (`assigned_to = None`, `routing_stage = 'departmental'`).
+    """
+    if not department_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Department selection is mandatory when routing or escalating a ticket",
+        )
+
+    ticket = db.query(Ticket).options(joinedload(Ticket.status)).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    dept = db.query(Department).filter(Department.id == department_id).first()
+    if not dept:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target department not found")
+
+    resolved_team_id = team_id
+    if team_id is not None:
+        team_obj = db.query(Team).filter(Team.id == team_id, Team.is_active == True).first()
+        if not team_obj:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active course/program not found")
+        if team_obj.department_id != department_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected course/program does not belong to target department",
+            )
+
+    agent = None
+    if agent_id is not None:
+        agent = db.query(User).filter(User.id == agent_id, User.is_active == True).first()
+        if not agent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected agent not found or inactive")
+        if agent.department_id != department_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected agent does not belong to the target department",
+            )
+        if team_id is not None and agent.team_id is not None and agent.team_id != team_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected agent belongs to a different course/program within this department",
+            )
+        if resolved_team_id is None and agent.team_id is not None:
+            resolved_team_id = agent.team_id
+
+    old_snapshot = f"stage={ticket.routing_stage},dept={ticket.department_id},agent={ticket.assigned_to}"
+    next_stage = "assigned" if agent is not None else "departmental"
+    new_snapshot = f"stage={next_stage},dept={department_id},agent={agent.id if agent else None}"
+
+    with transactional(db):
+        ticket.department_id = department_id
+        ticket.team_id = resolved_team_id
+        ticket.assigned_to = agent.id if agent else None
+        ticket.routing_stage = next_stage
+        ticket.updated_at = datetime.now(timezone.utc)
+
+        if ticket.is_archived:
+            ticket.is_archived = False
+            ticket.archived_at = None
+
+        if reopen_if_closed and ticket.status and ticket.status.name.lower() in ("closed", "resolved"):
+            in_prog = db.query(Status).filter(func.lower(Status.name) == "in-progress").first()
+            open_st = db.query(Status).filter(func.lower(Status.name) == "open").first()
+            next_st = in_prog or open_st
+            if next_st:
+                ticket.status_id = next_st.id
+                ticket.closed_at = None
+                ticket.closed_by = None
+
+        action_name = "ROUTED_TO_AGENT" if agent else "ROUTED_TO_DEPARTMENT"
+        _log_activity(db, ticket.id, actor_user_id, action_name, old_snapshot, new_snapshot)
+
+        if agent:
+            summary = f"Ticket routed to {dept.name} and assigned to {agent.name}"
+        else:
+            summary = f"Ticket routed to {dept.name} Department Queue (unassigned)"
+        if reason and reason.strip():
+            summary += f". Note: {reason.strip()}"
+        db.add(Thread(
+            ticket_id=ticket.id,
+            user_id=actor_user_id,
+            message=summary,
+            is_system=True,
+        ))
+
+        if agent:
+            _create_notification(
+                db,
+                agent.id,
+                ticket.id,
+                f"Ticket #{ticket.id} assigned to you",
+                summary,
+            )
+        else:
+            resolvers = get_department_resolvers(db, department_id, team_id=resolved_team_id)
+            for resolver in resolvers:
+                _create_notification(
+                    db,
+                    resolver.id,
+                    ticket.id,
+                    f"New ticket #{ticket.id} in {dept.name} Queue",
+                    summary,
+                )
+
+    return get_ticket_by_id(ticket_id, db)
+
+
+def resolve_ticket_directly(
+    ticket_id: int,
+    actor_user_id: int,
+    db: Session,
+    closing_reason: Optional[str] = None,
+) -> Optional[Dict]:
+    """Allow an authorized Initial Support Agent, Dept Agent, Manager, or Admin to resolve a ticket directly."""
+    ticket = db.query(Ticket).options(joinedload(Ticket.status)).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    resolved_status = db.query(Status).filter(func.lower(Status.name) == "resolved").first()
+    if not resolved_status:
+        resolved_status = db.query(Status).filter(func.lower(Status.name) == "closed").first()
+    if not resolved_status:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resolved/Closed status not found")
+
+    old_status_name = ticket.status.name if ticket.status else "open"
+    note = (closing_reason or "").strip()
+
+    with transactional(db):
+        ticket.status_id = resolved_status.id
+        ticket.closed_by = actor_user_id
+        ticket.closed_at = datetime.now(timezone.utc)
+        ticket.updated_at = datetime.now(timezone.utc)
+        if ticket.routing_stage == "initial_triage" and ticket.department_id is None:
+            ticket.routing_stage = "resolved_initial"
+
+        msg = f"Ticket resolved directly ({old_status_name} -> {resolved_status.name})"
+        if note:
+            msg += f". Resolution note: {note}"
+        db.add(Thread(ticket_id=ticket.id, user_id=actor_user_id, message=msg, is_system=True))
+        _log_activity(db, ticket.id, actor_user_id, "TICKET_RESOLVED", old_status_name, resolved_status.name)
+
+        if ticket.created_by and ticket.created_by != actor_user_id:
+            _create_notification(db, ticket.created_by, ticket.id, f"Ticket #{ticket.id} resolved", msg)
+
+    return get_ticket_by_id(ticket_id, db)
+
+
+def reassign_ticket(ticket_id: int, category_id: int, db: Session, actor_user_id: Optional[int] = None) -> Optional[Dict]:
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        return None
+    category = db.query(Category).filter(Category.id == category_id).first()
+    if not category:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
+
+    old_cat = str(ticket.category_id)
+    with transactional(db):
+        ticket.category_id = category_id
+        ticket.department_id = category.department_id
+        ticket.assigned_to = None
+        ticket.routing_stage = "departmental"
+        ticket.updated_at = datetime.now(timezone.utc)
+        _log_activity(db, ticket.id, actor_user_id, "REASSIGNED", old_cat, f"cat={category_id},dept={category.department_id}")
+
+    return get_ticket_by_id(ticket_id, db)
+
+
+def assign_ticket_to_agent(
+    ticket_id: int,
+    agent_id: int,
+    db: Session,
+    actor_user_id: Optional[int] = None,
+    reopen_if_closed: bool = False,
+) -> Optional[Dict]:
+    ticket = db.query(Ticket).options(joinedload(Ticket.status)).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        return None
+    agent = db.query(User).filter(User.id == agent_id, User.is_active == True).first()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignee user not found")
+
+    old_assignee = str(ticket.assigned_to) if ticket.assigned_to else "unassigned"
+    with transactional(db):
+        ticket.assigned_to = agent_id
+        ticket.routing_stage = "assigned"
+        if agent.department_id and ticket.department_id != agent.department_id:
+            ticket.department_id = agent.department_id
+            ticket.team_id = agent.team_id
+        elif agent.team_id is not None and ticket.team_id is None:
+            ticket.team_id = agent.team_id
+        ticket.updated_at = datetime.now(timezone.utc)
+        if ticket.is_archived:
+            ticket.is_archived = False
+            ticket.archived_at = None
+            _log_activity(db, ticket.id, actor_user_id, "UNARCHIVED", "true", "false")
+        if reopen_if_closed and ticket.status and ticket.status.name.lower() in ("closed", "resolved"):
+            in_prog = db.query(Status).filter(func.lower(Status.name) == "in-progress").first()
+            open_st = db.query(Status).filter(func.lower(Status.name) == "open").first()
+            next_st = in_prog or open_st
+            if next_st:
+                old_st = ticket.status.name
+                ticket.status_id = next_st.id
+                ticket.closed_at = None
+                ticket.closed_by = None
+                _log_activity(db, ticket.id, actor_user_id, "TICKET_REOPENED", old_st, next_st.name)
+                db.add(Thread(
+                    ticket_id=ticket.id,
+                    user_id=actor_user_id or agent_id,
+                    message=f"Ticket reopened and reassigned to {agent.name}",
+                    is_system=True,
+                ))
+        _log_activity(db, ticket.id, actor_user_id, "ASSIGNED", old_assignee, str(agent_id))
+        _create_notification(
+            db,
+            agent_id,
+            ticket.id,
+            f"Ticket #{ticket.id} assigned to you",
+            f"You were assigned to: {ticket.title}",
+        )
+
+    return get_ticket_by_id(ticket_id, db)
+
+
+def claim_ticket_for_agent(
+    ticket_id: int,
+    actor: User,
+    db: Session,
+) -> Dict:
+    """Allow an eligible agent/manager to self-assign an unassigned ticket from their queue (never steals or assigns to others)."""
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    if ticket.assigned_to is not None:
+        if ticket.assigned_to == actor.id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket is already assigned to you")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ticket is already assigned to another agent")
+
+    role_name = actor.role.name.lower() if getattr(actor, "role", None) and getattr(actor.role, "name", None) else ""
+    is_global = role_name in ("admin", "general-manager")
+    is_initial = bool(getattr(actor, "is_initial_agent", False))
+
+    if ticket.routing_stage == "initial_triage":
+        if not (is_global or is_initial):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Initial Support Group agents, GMs, or Admins can pick up Stage 1 intake tickets",
+            )
+    else:
+        if not is_global:
+            if not actor.department_id or ticket.department_id != actor.department_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You can only self-assign unassigned tickets belonging to your department",
+                )
+            if role_name == "agent" and actor.team_id and ticket.team_id and ticket.team_id != actor.team_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This ticket belongs to a different course/program inside your department",
+                )
+
+    with transactional(db):
+        ticket.assigned_to = actor.id
+        if ticket.department_id is not None and ticket.routing_stage in ("department_queue", "initial_triage"):
+            ticket.routing_stage = "departmental"
+        ticket.updated_at = datetime.now(timezone.utc)
+        _log_activity(db, ticket.id, actor.id, "CLAIMED", "unassigned", str(actor.id))
+        db.add(
+            Thread(
+                ticket_id=ticket.id,
+                user_id=actor.id,
+                message=f"Ticket claimed and self-assigned by {actor.name}",
+                is_system=True,
+            )
+        )
+
+    return get_ticket_by_id(ticket_id, db)
+
+
+def reopen_ticket(ticket_id: int, db: Session, actor_user_id: Optional[int] = None) -> Optional[Dict]:
+    """Reopen and/or unarchive a solved/closed/archived ticket back into active queue."""
+    ticket = db.query(Ticket).options(joinedload(Ticket.status)).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        return None
+    open_st = db.query(Status).filter(func.lower(Status.name) == "open").first()
+    old_st = ticket.status.name if ticket.status else "unknown"
+    with transactional(db):
+        if ticket.is_archived:
+            ticket.is_archived = False
+            ticket.archived_at = None
+            _log_activity(db, ticket.id, actor_user_id, "UNARCHIVED", "true", "false")
+        if open_st and old_st.lower() in ("closed", "resolved", "not-applicable"):
+            ticket.status_id = open_st.id
+            ticket.closed_at = None
+            ticket.closed_by = None
+            _log_activity(db, ticket.id, actor_user_id, "TICKET_REOPENED", old_st, open_st.name)
+            db.add(Thread(
+                ticket_id=ticket.id,
+                user_id=actor_user_id or ticket.created_by,
+                message=f"Ticket reopened (was {old_st})",
+                is_system=True,
+            ))
+        ticket.updated_at = datetime.now(timezone.utc)
+    return get_ticket_by_id(ticket_id, db)
+
+
+def update_ticket_attachments(ticket_id: int, attachments: List[str], db: Session) -> Dict:
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    with transactional(db):
+        existing = ticket.attachments or []
+        ticket.attachments = existing + attachments
+    return get_ticket_by_id(ticket_id, db)
+
+
+def update_ticket_priority(ticket_id: int, priority: str, db: Session, actor_user_id: Optional[int] = None) -> Optional[Dict]:
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    if not ticket:
+        return None
+    normalized = priority.lower()
+    if normalized not in ["high", "medium", "low", "urgent"]:
+        raise HTTPException(status_code=400, detail="Priority must be high, medium, low, or urgent")
+    old_prio = ticket.priority
+    with transactional(db):
+        ticket.priority = normalized
+        ticket.updated_at = datetime.now(timezone.utc)
+        _log_activity(db, ticket.id, actor_user_id, "PRIORITY_CHANGED", old_prio, normalized)
+    return get_ticket_by_id(ticket_id, db)
+
 
 def update_ticket_issue_classification(
     ticket_id: int,
-    issue_type_id: int | None,
-    disposition_id: int | None,
+    issue_type_id: Optional[int],
+    disposition_id: Optional[int],
     db: Session
-) -> Dict:
-    """Set or clear issue type/disposition on a ticket."""
-    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
+) -> Optional[Dict]:
+    return get_ticket_by_id(ticket_id, db)
 
-    if disposition_id and not issue_type_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Issue type is required when selecting a disposition"
-        )
 
-    if issue_type_id:
-        issue_type = db.query(IssueType).filter(
-            IssueType.id == issue_type_id,
-            IssueType.is_active == True
-        ).first()
-        if not issue_type:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Issue type not found or inactive"
-            )
-
-    if disposition_id:
-        disposition = db.query(Disposition).filter(
-            Disposition.id == disposition_id,
-            Disposition.issue_type_id == issue_type_id,
-            Disposition.is_active == True
-        ).first()
-        if not disposition:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Disposition is invalid for the selected issue type"
-            )
-
-    ticket.issue_type_id = issue_type_id
-    ticket.disposition_id = disposition_id
-    ticket.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(ticket)
-
-    ticket = db.query(Ticket).options(
-        joinedload(Ticket.creator),
-        joinedload(Ticket.assignee),
-        joinedload(Ticket.category),
-        joinedload(Ticket.status),
-        joinedload(Ticket.issue_type),
-        joinedload(Ticket.disposition),
-    ).filter(Ticket.id == ticket_id).first()
-    return format_ticket(ticket, db)
-
-def get_filtered_tickets(
-    db: Session,
-    department_ids: List[int] = None,
-    category_ids: List[int] = None,
-    department_id: int = None,
-    category_id: int = None,
-    assigned_to: int = None,
-    created_by: int = None,
-    resolution_time_range: str = None,
-    ageing: str = None,
-    priority: str = None,
-    status: str = None,
-    delayed: str = None,
-    skip: int = 0,
-    limit: int = 3000
+def _apply_common_filters(
+    query,
+    department_id: Optional[int] = None,
+    department_ids: Optional[List[int]] = None,
+    team_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    created_by: Optional[int] = None,
+    routing_stage: Optional[str] = None,
+    priority: Optional[str] = None,
+    status_name: Optional[str] = None,
+    delayed: Optional[str] = None,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    frt_bucket: Optional[str] = None,
+    closure_sla: Optional[str] = None,
+    include_archived: Optional[bool] = False,
+    archived_only: Optional[bool] = False,
+    search: Optional[str] = None,
+    db: Optional[Session] = None,
 ):
-    """
-    Get tickets with flexible filtering options
-    resolution_time_range: "8h", "24h", "48h", "beyond_48h" (for closed tickets)
-    ageing: "24h", "48h", "beyond_48h" (for open tickets - age since creation)
-    priority: "high", "medium", "low"
-    """
-    query = db.query(Ticket)\
-        .options(
-            joinedload(Ticket.category),
-            joinedload(Ticket.status),
-            joinedload(Ticket.creator),
-            joinedload(Ticket.assignee),
-        )
-    
-    # Join with Category table when filtering by department
-    if department_ids or department_id:
-        query = query.join(Ticket.category)
-    
-    if department_ids:
-        query = query.filter(Category.department_id.in_(department_ids))
-    if category_ids:
-        query = query.filter(Ticket.category_id.in_(category_ids))
+    if archived_only:
+        query = query.filter(Ticket.is_archived == True)
+    elif not include_archived:
+        query = query.filter(Ticket.is_archived == False)
+
     if department_id:
-        query = query.filter(Category.department_id == department_id)
+        query = query.filter(Ticket.department_id == department_id)
+    elif department_ids is not None:
+        if len(department_ids) == 0:
+            query = query.filter(Ticket.id == -1)
+        else:
+            query = query.filter(Ticket.department_id.in_(department_ids))
+
+    if routing_stage:
+        stage_list = [s.strip().lower() for s in routing_stage.split(",") if s.strip()]
+        query = query.filter(func.lower(Ticket.routing_stage).in_(stage_list))
+
+    if created_by is not None:
+        query = query.filter(or_(Ticket.created_by == created_by, Ticket.assigned_to == created_by))
+
+    if team_id:
+        query = query.filter(Ticket.team_id == team_id)
+
     if category_id:
         query = query.filter(Ticket.category_id == category_id)
-    if assigned_to:
-        query = query.filter(Ticket.assigned_to == assigned_to)
-    if created_by:
-        query = query.filter(Ticket.created_by == created_by)
-    if priority:
-        query = query.filter(Ticket.priority == priority.lower())
-    
-    # Filter by status
-    if status:
-        # Handle multiple statuses separated by comma
-        status_list = [s.strip() for s in status.split(',') if s.strip()]
-        query = query.join(Status, Ticket.status_id == Status.id)
-        query = query.filter(Status.name.in_(status_list))
-    
-    # Filter by delayed tickets
-    if delayed and delayed.lower() == 'true':
-        query = query.filter(Ticket.is_delayed == True)
-    
-    # Filter by resolution time range (only for closed tickets)
-    if resolution_time_range:
-        # If status filter not already applied, join and filter by closed status
-        if not status:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            query = query.filter(status_is_closed_or_na())
-        
-        tickets = query.order_by(Ticket.id.desc()).all()
-        
-        # Filter by resolution time in Python
-        filtered_tickets = []
-        for ticket in tickets:
-            if ticket.created_at and ticket.updated_at:
-                resolution_hours = (ticket.updated_at - ticket.created_at).total_seconds() / 3600
-                
-                if resolution_time_range == "8h" and resolution_hours <= 8:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "24h" and 8 < resolution_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "48h" and 24 < resolution_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "beyond_48h" and resolution_hours > 48:
-                    filtered_tickets.append(ticket)
-        
-        # Apply pagination
-        paginated_tickets = filtered_tickets[skip:skip + limit]
-        return [format_ticket(ticket, db) for ticket in paginated_tickets]
-    
-    # Filter by ageing (only for open + in-progress tickets)
-    if ageing:
-        # If status filter not already applied, join and filter by active open statuses
-        if not status:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            query = query.filter(status_is_open())
-        
-        tickets = query.order_by(Ticket.id.desc()).all()
-        
-        # Filter by ageing in Python (age since creation)
-        from datetime import datetime, timezone
-        filtered_tickets = []
-        now = datetime.now(timezone.utc)
-        
-        for ticket in tickets:
-            if ticket.created_at:
-                # Make created_at timezone-aware if it isn't
-                created_at = ticket.created_at
-                if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
-                
-                ageing_hours = (now - created_at).total_seconds() / 3600
-                
-                if ageing == "24h" and ageing_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif ageing == "48h" and 24 < ageing_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif ageing == "beyond_48h" and ageing_hours > 48:
-                    filtered_tickets.append(ticket)
-        
-        # Apply pagination
-        paginated_tickets = filtered_tickets[skip:skip + limit]
-        return [format_ticket(ticket, db) for ticket in paginated_tickets]
-    
-    tickets = query.order_by(Ticket.id.desc()).offset(skip).limit(limit).all()
-    return [format_ticket(ticket, db) for ticket in tickets]
 
-
-def get_filtered_tickets_paginated(
-    db: Session,
-    department_ids: List[int] = None,
-    category_ids: List[int] = None,
-    department_id: int = None,
-    category_id: int = None,
-    assigned_to: int = None,
-    created_by: int = None,
-    resolution_time_range: str = None,
-    ageing: str = None,
-    frt_bucket: str = None,
-    closure_sla: str = None,
-    priority: str = None,
-    status: str = None,
-    delayed: str = None,
-    search: str = None,
-    batch_id: int = None,
-    program_id: int = None,
-    university_id: int = None,
-    start_date: str = None,
-    end_date: str = None,
-    page: int = 1,
-    page_size: int = 20
-) -> Dict:
-    """
-    Get tickets with server-side pagination and filtering.
-    Returns {tickets, total, page, page_size, total_pages}
-    """
-    query = db.query(Ticket)\
-        .options(
-            joinedload(Ticket.category),
-            joinedload(Ticket.status),
-            joinedload(Ticket.creator),
-            joinedload(Ticket.assignee),
-        )
-
-    # Join with Category table when filtering by department
-    if department_ids or department_id:
-        query = query.join(Ticket.category)
-
-    if department_ids:
-        query = query.filter(Category.department_id.in_(department_ids))
-    if category_ids:
-        query = query.filter(Ticket.category_id.in_(category_ids))
-    if department_id:
-        query = query.filter(Category.department_id == department_id)
-    if category_id:
-        query = query.filter(Ticket.category_id == category_id)
-    if assigned_to:
-        query = query.filter(Ticket.assigned_to == assigned_to)
-    if created_by:
-        query = query.filter(Ticket.created_by == created_by)
     if priority:
         query = query.filter(Ticket.priority == priority.lower())
 
-    # Filter by status
-    status_joined = False
-    if status:
-        status_list = [s.strip() for s in status.split(',') if s.strip()]
-        if status_list:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            status_joined = True
-            query = query.filter(Status.name.in_(status_list))
-
-    # Filter by delayed tickets
-    if delayed and delayed.lower() == 'true':
-        query = query.filter(Ticket.is_delayed == True)
-
-    # Search filter - search across ticket title, description, id, creator name/email
-    if search:
-        search_term = f"%{search}%"
-        from sqlalchemy import cast, String as SAString
-        query = query.join(User, Ticket.created_by == User.id)
-        query = query.filter(
-            or_(
-                Ticket.title.ilike(search_term),
-                Ticket.description.ilike(search_term),
-                cast(Ticket.id, SAString).ilike(search_term),
-                User.name.ilike(search_term),
-                User.email.ilike(search_term),
-            )
-        )
-
-    # Filter by batch/program/university (creator's batch info)
-    needs_user_batch_join = batch_id or program_id or university_id
-    if needs_user_batch_join:
-        query = query.join(UserBatch, Ticket.created_by == UserBatch.user_id)
-        if batch_id:
-            query = query.filter(UserBatch.batch_id == batch_id)
-        if program_id or university_id:
-            query = query.join(Batch, UserBatch.batch_id == Batch.id)
-            if program_id:
-                query = query.filter(Batch.program_id == program_id)
-            if university_id:
-                query = query.join(Program, Batch.program_id == Program.id)
-                query = query.filter(Program.university_id == university_id)
-
-    # Filter by date range
-    if start_date:
-        try:
-            start_dt = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            query = query.filter(Ticket.created_at >= start_dt)
-        except ValueError:
-            pass
-    if end_date:
-        try:
-            end_dt = datetime.strptime(end_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
-            query = query.filter(Ticket.created_at <= end_dt)
-        except ValueError:
-            pass
-
-    # FRT bucket (active tickets, time to first agent response)
-    if frt_bucket:
-        if not status_joined:
-            query = query.join(Status, Ticket.status_id == Status.id).filter(status_is_open())
-            status_joined = True
-        query = _apply_frt_bucket_filter(query, db, frt_bucket)
-
-    # Closure SLA bucket (active tickets, age since creation by category scheme)
-    if closure_sla:
-        if not status_joined:
-            query = query.join(Status, Ticket.status_id == Status.id).filter(status_is_open())
-            status_joined = True
-        query = _apply_closure_sla_filter(query, closure_sla)
-
-    # Handle resolution_time_range / ageing (requires Python-side filtering)
-    if resolution_time_range:
-        if not status:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            query = query.filter(status_is_closed_or_na())
-
-        tickets = query.order_by(Ticket.id.desc()).all()
-
-        filtered_tickets = []
-        for ticket in tickets:
-            if ticket.created_at and ticket.updated_at:
-                resolution_hours = (ticket.updated_at - ticket.created_at).total_seconds() / 3600
-                if resolution_time_range == "8h" and resolution_hours <= 8:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "24h" and 8 < resolution_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "48h" and 24 < resolution_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "beyond_48h" and resolution_hours > 48:
-                    filtered_tickets.append(ticket)
-
-        total = len(filtered_tickets)
-        skip = (page - 1) * page_size
-        paginated = filtered_tickets[skip:skip + page_size]
-        total_pages = max(1, (total + page_size - 1) // page_size)
-        return {
-            "tickets": [format_ticket(t, db) for t in paginated],
-            "total": total,
-            "page": page,
-            "page_size": page_size,
-            "total_pages": total_pages
-        }
-
-    if ageing:
-        if not status:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            query = query.filter(status_is_open())
-
-        tickets = query.order_by(Ticket.id.desc()).all()
-        now = datetime.now(timezone.utc)
-
-        filtered_tickets = []
-        for ticket in tickets:
-            if ticket.created_at:
-                created_at = ticket.created_at
-                if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
-                ageing_hours = (now - created_at).total_seconds() / 3600
-                if ageing == "24h" and ageing_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif ageing == "48h" and 24 < ageing_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif ageing == "beyond_48h" and ageing_hours > 48:
-                    filtered_tickets.append(ticket)
-
-        total = len(filtered_tickets)
-        skip = (page - 1) * page_size
-        paginated = filtered_tickets[skip:skip + page_size]
-        total_pages = max(1, (total + page_size - 1) // page_size)
-        return {
-            "tickets": [format_ticket(t, db) for t in paginated],
-            "total": total,
-            "page": page,
-            "page_size": page_size,
-            "total_pages": total_pages
-        }
-
-    # Normal case - efficient SQL COUNT + OFFSET/LIMIT
-    total = query.count()
-    skip = (page - 1) * page_size
-    tickets = query.order_by(Ticket.id.desc()).offset(skip).limit(page_size).all()
-    total_pages = max(1, (total + page_size - 1) // page_size)
-
-    return {
-        "tickets": [format_ticket(ticket, db) for ticket in tickets],
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "total_pages": total_pages
-    }
-
-
-def get_tickets_by_agent_categories_paginated(
-    agent_id: int,
-    db: Session,
-    resolution_time_range: str = None,
-    ageing: str = None,
-    frt_bucket: str = None,
-    closure_sla: str = None,
-    priority: str = None,
-    status: str = None,
-    delayed: str = None,
-    search: str = None,
-    batch_id: int = None,
-    program_id: int = None,
-    university_id: int = None,
-    start_date: str = None,
-    end_date: str = None,
-    page: int = 1,
-    page_size: int = 20
-) -> Dict:
-    """
-    Get paginated tickets visible to an agent.
-    Server-side SQL pagination for agent-visible tickets.
-    This avoids fetching thousands of tickets and filtering in Python.
-    """
-    from datetime import datetime as dt
-    from sqlalchemy import cast, String as SAString
-
-    tam = build_ticket_agent_mapping_subquery(db)
-
-    query = (
-        db.query(Ticket)
-        .join(tam, tam.c.ticket_id == Ticket.id)
-        .filter(tam.c.agent_id == agent_id)
-        .options(
-            joinedload(Ticket.category).joinedload(Category.department),
-            joinedload(Ticket.status),
-            joinedload(Ticket.creator),
-            joinedload(Ticket.assignee),
-        )
-    )
-
-    # Filters
-    if priority:
-        query = query.filter(Ticket.priority == priority.lower())
+    if status_name:
+        status_list = [s.strip().lower() for s in status_name.split(",") if s.strip()]
+        query = query.join(Status, Ticket.status_id == Status.id).filter(func.lower(Status.name).in_(status_list))
 
     if delayed and delayed.lower() == "true":
         query = query.filter(Ticket.is_delayed == True)
 
-    if status:
-        status_list = [s.strip() for s in status.split(",") if s.strip()]
-        if status_list:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            query = query.filter(Status.name.in_(status_list))
-
-    status_joined = bool(status)
-
     if search:
-        search_term = f"%{search}%"
-        query = query.join(User, Ticket.created_by == User.id)
+        pattern = f"%{search.strip()}%"
         query = query.filter(
             or_(
-                Ticket.title.ilike(search_term),
-                Ticket.description.ilike(search_term),
-                cast(Ticket.id, SAString).ilike(search_term),
-                User.name.ilike(search_term),
-                User.email.ilike(search_term),
+                Ticket.title.ilike(pattern),
+                Ticket.description.ilike(pattern),
+                Ticket.sender_email.ilike(pattern),
+                Ticket.sender_name.ilike(pattern),
             )
         )
 
-    # Batch/program/university filters (creator's batch)
-    if batch_id or program_id or university_id:
-        query = query.join(UserBatch, Ticket.created_by == UserBatch.user_id)
-        if batch_id:
-            query = query.filter(UserBatch.batch_id == batch_id)
-        if program_id or university_id:
-            query = query.join(Batch, UserBatch.batch_id == Batch.id)
-            if program_id:
-                query = query.filter(Batch.program_id == program_id)
-            if university_id:
-                query = query.join(Program, Batch.program_id == Program.id)
-                query = query.filter(Program.university_id == university_id)
-
-    # Date range
-    if start_date:
-        try:
-            start_dt = dt.strptime(start_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            query = query.filter(Ticket.created_at >= start_dt)
-        except ValueError:
-            pass
-    if end_date:
-        try:
-            end_dt = dt.strptime(end_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
-            query = query.filter(Ticket.created_at <= end_dt)
-        except ValueError:
-            pass
-
-    if frt_bucket:
-        if not status_joined:
-            query = query.join(Status, Ticket.status_id == Status.id).filter(status_is_open())
-            status_joined = True
-        query = _apply_frt_bucket_filter(query, db, frt_bucket)
-
-    if closure_sla:
-        if not status_joined:
-            query = query.join(Status, Ticket.status_id == Status.id).filter(status_is_open())
-            status_joined = True
-        query = _apply_closure_sla_filter(query, closure_sla)
-
-    # Resolution time range (closed tickets)
-    if resolution_time_range:
-        resolution_hours = extract("epoch", Ticket.updated_at - Ticket.created_at) / 3600.0
-        query = query.join(Status, Ticket.status_id == Status.id).filter(status_is_closed_or_na())
-        if resolution_time_range == "8h":
-            query = query.filter(resolution_hours <= 8)
-        elif resolution_time_range == "24h":
-            query = query.filter(and_(resolution_hours > 8, resolution_hours <= 24))
-        elif resolution_time_range == "48h":
-            query = query.filter(and_(resolution_hours > 24, resolution_hours <= 48))
-        elif resolution_time_range in ("beyond_48h", "beyond_48"):
-            query = query.filter(resolution_hours > 48)
-
-    # Ageing (open tickets age since creation)
+    now = datetime.now(timezone.utc)
     if ageing:
-        age_hours = extract("epoch", func.now() - Ticket.created_at) / 3600.0
-        query = query.join(Status, Ticket.status_id == Status.id).filter(status_is_open())
         if ageing == "24h":
-            query = query.filter(age_hours <= 24)
+            query = query.filter(Ticket.created_at >= now - timedelta(hours=24))
         elif ageing == "48h":
-            query = query.filter(and_(age_hours > 24, age_hours <= 48))
-        elif ageing in ("beyond_48h", "beyond_48"):
-            query = query.filter(age_hours > 48)
+            query = query.filter(
+                Ticket.created_at < now - timedelta(hours=24),
+                Ticket.created_at >= now - timedelta(hours=48)
+            )
+        elif ageing == "beyond_48h":
+            query = query.filter(Ticket.created_at < now - timedelta(hours=48))
 
-    # Count + page
+    if (frt_bucket or closure_sla) and db is not None:
+        cfg = settings_repository.get_settings(db)
+        if frt_bucket:
+            b = frt_bucket.strip().lower()
+            if b == "low":
+                query = query.filter(Ticket.created_at >= now - timedelta(hours=cfg.frt_low_max_hours))
+            elif b == "medium":
+                query = query.filter(
+                    Ticket.created_at < now - timedelta(hours=cfg.frt_low_max_hours),
+                    Ticket.created_at >= now - timedelta(hours=cfg.frt_medium_max_hours),
+                )
+            elif b == "high":
+                query = query.filter(
+                    Ticket.created_at < now - timedelta(hours=cfg.frt_medium_max_hours),
+                    Ticket.created_at >= now - timedelta(hours=cfg.frt_high_max_hours),
+                )
+            elif b == "breached":
+                query = query.filter(Ticket.created_at < now - timedelta(hours=cfg.frt_high_max_hours))
+
+        if closure_sla:
+            bucket_part = closure_sla.split(":")[-1].strip().lower()
+            if bucket_part == "low":
+                query = query.filter(Ticket.created_at >= now - timedelta(hours=cfg.sla_low_max_hours))
+            elif bucket_part == "medium":
+                query = query.filter(
+                    Ticket.created_at < now - timedelta(hours=cfg.sla_low_max_hours),
+                    Ticket.created_at >= now - timedelta(hours=cfg.sla_medium_max_hours),
+                )
+            elif bucket_part == "high":
+                query = query.filter(
+                    Ticket.created_at < now - timedelta(hours=cfg.sla_medium_max_hours),
+                    Ticket.created_at >= now - timedelta(hours=cfg.sla_high_max_hours),
+                )
+            elif bucket_part == "breached":
+                query = query.filter(Ticket.created_at < now - timedelta(hours=cfg.sla_high_max_hours))
+
+    if resolution_time_range:
+        query = query.filter(Ticket.closed_at.isnot(None))
+        hours_expr = func.extract("epoch", Ticket.closed_at - Ticket.created_at) / 3600.0
+        if resolution_time_range == "8h":
+            query = query.filter(hours_expr <= 8)
+        elif resolution_time_range == "24h":
+            query = query.filter(hours_expr > 8, hours_expr <= 24)
+        elif resolution_time_range == "48h":
+            query = query.filter(hours_expr > 24, hours_expr <= 48)
+        elif resolution_time_range == "beyond_48h":
+            query = query.filter(hours_expr > 48)
+
+    return query
+
+
+def _apply_scope_filter(query, user: User, scope: Optional[str]):
+    """
+    Enterprise queue visibility:
+    - 'initial_triage': Stage 1 unassigned incoming email tickets (Admin, GM, Watcher, or is_initial_agent).
+    - 'department_queue': Unassigned departmental tickets waiting in department queue.
+    - 'assigned_to_me': Tickets assigned directly to user.
+    - 'my_requests': Tickets raised by user.
+    - 'all' / None: role-scoped full view (Global for Admin/GM/Watcher; Own Dept for Dept Manager; Assigned + Own Dept + Initial Group if flagged for Agent).
+    """
+    role_name = user.role.name.lower() if getattr(user, "role", None) and getattr(user.role, "name", None) else ""
+    is_global = role_name in ("admin", "general-manager", "watcher")
+    is_initial = bool(getattr(user, "is_initial_agent", False))
+
+    if scope == "my_requests":
+        return query.filter(Ticket.created_by == user.id)
+    if scope == "assigned_to_me":
+        return query.filter(Ticket.assigned_to == user.id)
+    if scope == "initial_triage":
+        if is_global or is_initial:
+            return query.filter(Ticket.routing_stage == "initial_triage")
+        return query.filter(Ticket.id == -1)
+    if scope == "department_queue":
+        if is_global:
+            return query.filter(Ticket.assigned_to.is_(None), Ticket.department_id.isnot(None))
+        if user.department_id:
+            q = query.filter(Ticket.department_id == user.department_id, Ticket.assigned_to.is_(None))
+            if role_name == "agent" and user.team_id:
+                q = q.filter(or_(Ticket.team_id == user.team_id, Ticket.team_id.is_(None)))
+            return q
+        return query.filter(Ticket.id == -1)
+
+    if is_global:
+        return query
+
+    if role_name == "department-manager":
+        if user.department_id:
+            return query.filter(Ticket.department_id == user.department_id)
+        return query.filter(Ticket.id == -1)
+
+    conds = [Ticket.created_by == user.id, Ticket.assigned_to == user.id]
+    if user.department_id:
+        conds.append(Ticket.department_id == user.department_id)
+    if is_initial:
+        conds.append(Ticket.routing_stage == "initial_triage")
+    return query.filter(or_(*conds))
+
+
+def get_filtered_tickets(
+    db: Session,
+    department_id: Optional[int] = None,
+    department_ids: Optional[List[int]] = None,
+    team_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    created_by: Optional[int] = None,
+    routing_stage: Optional[str] = None,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    delayed: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 3000,
+) -> List[Dict]:
+    query = _base_ticket_query(db)
+    query = _apply_common_filters(
+        query,
+        department_id=department_id,
+        department_ids=department_ids,
+        team_id=team_id,
+        category_id=category_id,
+        created_by=created_by,
+        routing_stage=routing_stage,
+        priority=priority,
+        status_name=status,
+        delayed=delayed,
+        resolution_time_range=resolution_time_range,
+        ageing=ageing,
+    )
+    tickets = query.order_by(Ticket.created_at.desc()).offset(skip).limit(limit).all()
+    return [format_ticket(t, db) for t in tickets]
+
+
+def get_filtered_tickets_paginated(
+    db: Session,
+    department_id: Optional[int] = None,
+    department_ids: Optional[List[int]] = None,
+    team_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    created_by: Optional[int] = None,
+    routing_stage: Optional[str] = None,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    frt_bucket: Optional[str] = None,
+    closure_sla: Optional[str] = None,
+    include_archived: Optional[bool] = False,
+    archived_only: Optional[bool] = False,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    delayed: Optional[str] = None,
+    search: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 20,
+    **kwargs
+) -> Dict:
+    query = _base_ticket_query(db)
+    query = _apply_common_filters(
+        query,
+        department_id=department_id,
+        department_ids=department_ids,
+        team_id=team_id,
+        category_id=category_id,
+        created_by=created_by,
+        routing_stage=routing_stage,
+        priority=priority,
+        status_name=status,
+        delayed=delayed,
+        resolution_time_range=resolution_time_range,
+        ageing=ageing,
+        frt_bucket=frt_bucket,
+        closure_sla=closure_sla,
+        include_archived=include_archived,
+        archived_only=archived_only,
+        search=search,
+        db=db,
+    )
     total = query.count()
-    skip = (page - 1) * page_size
-    rows = query.order_by(Ticket.id.desc()).offset(skip).limit(page_size).all()
-    total_pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    tickets = query.order_by(Ticket.created_at.desc()).offset(offset).limit(page_size).all()
+    total_pages = max(1, math.ceil(total / page_size)) if page_size > 0 else 1
 
     return {
-        "tickets": [format_ticket(ticket, db) for ticket in rows],
+        "tickets": [format_ticket(t, db) for t in tickets],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -1281,934 +980,468 @@ def get_tickets_by_agent_categories_paginated(
     }
 
 
-def get_tickets_by_user_paginated(
-    user_id: int,
-    db: Session,
-    resolution_time_range: str = None,
-    ageing: str = None,
-    priority: str = None,
-    status: str = None,
-    delayed: str = None,
-    search: str = None,
-    page: int = 1,
-    page_size: int = 20
-) -> Dict:
-    """
-    Get paginated tickets created by a specific user.
-    Wraps get_tickets_by_user with pagination metadata.
-    """
-    all_tickets = get_tickets_by_user(
-        user_id=user_id,
-        db=db,
-        skip=0,
-        limit=10000,
-        resolution_time_range=resolution_time_range,
-        ageing=ageing,
-        priority=priority,
-        status=status,
-        delayed=delayed
-    )
-
-    filtered = all_tickets
-    if search:
-        search_lower = search.lower()
-        filtered = [t for t in filtered if (
-            search_lower in (t.get('title') or '').lower() or
-            search_lower in (t.get('description') or '').lower() or
-            search_lower in str(t.get('id', ''))
-        )]
-
-    total = len(filtered)
-    skip = (page - 1) * page_size
-    paginated = filtered[skip:skip + page_size]
-    total_pages = max(1, (total + page_size - 1) // page_size)
-
-    return {
-        "tickets": paginated,
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "total_pages": total_pages
-    }
-
-
-def get_tickets_by_department(department_id: int, db: Session, skip: int = 0, limit: int = 3000) -> List[Dict]:
-    """Get all tickets for a specific department"""
-    tickets = db.query(Ticket)\
-        .options(
-            joinedload(Ticket.category),
-            joinedload(Ticket.status)
-        )\
-        .filter(UserDepartment.department_id == department_id)\
-        .order_by(Ticket.id.desc())\
-        .offset(skip)\
-        .limit(limit)\
-        .all()
-    return [format_ticket(ticket, db) for ticket in tickets]
-
-def get_tickets_by_category(category_id: int, db: Session, skip: int = 0, limit: int = 3000) -> List[Dict]:
-    """Get all tickets for a specific category"""
-    tickets = db.query(Ticket)\
-        .options(
-            joinedload(Ticket.category),
-            joinedload(Ticket.status)
-        )\
-        .filter(Ticket.category_id == category_id)\
-        .order_by(Ticket.id.desc())\
-        .offset(skip)\
-        .limit(limit)\
-        .all()
-    return [format_ticket(ticket, db) for ticket in tickets]
-
-def get_tickets_by_agent(agent_id: int, db: Session, skip: int = 0, limit: int = 3000) -> List[Dict]:
-    """Get all tickets assigned to a specific agent"""
-    tickets = db.query(Ticket)\
-        .options(
-            joinedload(Ticket.category),
-            joinedload(Ticket.status)
-        )\
-        .filter(Ticket.assigned_to == agent_id)\
-        .order_by(Ticket.id.desc())\
-        .offset(skip)\
-        .limit(limit)\
-        .all()
-    return [format_ticket(ticket, db) for ticket in tickets]
-
-def get_tickets_by_user(
-    user_id: int, 
-    db: Session, 
-    skip: int = 0, 
-    limit: int = 3000,
-    resolution_time_range: str = None,
-    ageing: str = None,
-    priority: str = None,
-    status: str = None,
-    delayed: str = None
-) -> List[Dict]:
-    """Get all tickets created by a specific user with optional filtering"""
-    query = db.query(Ticket)\
-        .options(
-            joinedload(Ticket.category),
-            joinedload(Ticket.status)
-        )\
-        .filter(Ticket.created_by == user_id)
-    
-    # Filter by status
-    if status:
-        status_list = [s.strip() for s in status.split(',')]
-        query = query.join(Status, Ticket.status_id == Status.id)
-        query = query.filter(Status.name.in_(status_list))
-    
-    # Filter by delayed tickets
-    if delayed and delayed.lower() == 'true':
-        query = query.filter(Ticket.is_delayed == True)
-    
-    # Filter by priority
-    if priority:
-        query = query.filter(Ticket.priority == priority.lower())
-    
-    # Filter by resolution time range (only for closed tickets)
-    if resolution_time_range:
-        if not status:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            query = query.filter(status_is_closed_or_na())
-        
-        tickets = query.order_by(Ticket.id.desc()).all()
-        
-        # Filter by resolution time in Python
-        filtered_tickets = []
-        for ticket in tickets:
-            if ticket.created_at and ticket.updated_at:
-                resolution_hours = (ticket.updated_at - ticket.created_at).total_seconds() / 3600
-                
-                if resolution_time_range == "8h" and resolution_hours <= 8:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "24h" and 8 < resolution_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "48h" and 24 < resolution_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == "beyond_48h" and resolution_hours > 48:
-                    filtered_tickets.append(ticket)
-        
-        # Apply pagination
-        paginated_tickets = filtered_tickets[skip:skip + limit]
-        return [format_ticket(ticket, db) for ticket in paginated_tickets]
-    
-    # Filter by ageing (only for open tickets)
-    if ageing:
-        if not status:
-            query = query.join(Status, Ticket.status_id == Status.id)
-            query = query.filter(status_is_open())
-        
-        tickets = query.order_by(Ticket.id.desc()).all()
-        
-        # Filter by ageing in Python (age since creation)
-        from datetime import datetime, timezone
-        filtered_tickets = []
-        now = datetime.now(timezone.utc)
-        
-        for ticket in tickets:
-            if ticket.created_at:
-                # Make created_at timezone-aware if it isn't
-                created_at = ticket.created_at
-                if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
-                
-                ageing_hours = (now - created_at).total_seconds() / 3600
-                
-                if ageing == "24h" and ageing_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif ageing == "48h" and 24 < ageing_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif ageing == "beyond_48h" and ageing_hours > 48:
-                    filtered_tickets.append(ticket)
-        
-        # Apply pagination
-        paginated_tickets = filtered_tickets[skip:skip + limit]
-        return [format_ticket(ticket, db) for ticket in paginated_tickets]
-    
-    tickets = query.order_by(Ticket.id.desc()).offset(skip).limit(limit).all()
-    return [format_ticket(ticket, db) for ticket in tickets]
-
-
-def update_ticket_attachments(ticket_id: int, attachments: List[str], db: Session) -> Dict:
-    """Update ticket attachments"""
-    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    
-    print("ticket id: ", ticket.id)
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
-    
-    # Update attachments
-    ticket.attachments = attachments
-    print("attachments: ", ticket.attachments)
-    db.commit()
-    db.refresh(ticket)
-    
-    # Return formatted ticket
-    return format_ticket(ticket, db)
-
-def update_ticket_priority(ticket_id: int, priority: str, db: Session) -> Dict:
-    """Update ticket priority (internal use only - agents, managers, supervisors)"""
-    # Validate priority value
-    valid_priorities = ['high', 'medium', 'low']
-    if priority.lower() not in valid_priorities:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid priority. Must be one of: {', '.join(valid_priorities)}"
-        )
-    
-    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    
-    if not ticket:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Ticket {ticket_id} not found"
-        )
-    
-    # Update priority
-    ticket.priority = priority.lower()
-    db.commit()
-    db.refresh(ticket)
-    
-    # Return formatted ticket
-    return format_ticket(ticket, db)
-
-async def check_delayed_tickets(db: Session, email_service: EmailService) -> List[Ticket]:
-    """
-    Check and update tickets that have exceeded their category-specific TAT time
-    """
-    # Get all open tickets that aren't marked as delayed
-    tickets = (
-        db.query(Ticket)
-        .join(Status)
-        .join(Category)
-        .filter(
-            Status.name.in_(["open", "in-progress"]),
-            Ticket.is_delayed == False
-        )
-        .all()
-    )
-    
-    delayed_tickets = []
-    current_time = datetime.now()
-    
-    for ticket in tickets:
-        # Calculate threshold based on category's TAT time (now in hours)
-        threshold_time = ticket.created_at + timedelta(hours=ticket.category.tat_minutes)  # tat_minutes is actually hours
-        
-        if current_time > threshold_time:
-            ticket.is_delayed = True
-            db.add(ticket)
-            delayed_tickets.append(ticket)
-            
-            # Send email notifications
-            try:
-                # If ticket is manually assigned, send to that agent only
-                if ticket.assigned_to:
-                    agent = db.query(User).filter(User.id == ticket.assigned_to).first()
-                    if agent and agent.email:
-                        await email_service.send_delayed_ticket_notification(
-                            email=agent.email,
-                            ticket_id=ticket.id,
-                            ticket_title=ticket.title,
-                            role="agent",
-                            created_at=ticket.created_at,
-                            tat_hours=ticket.category.tat_minutes,  # tat_minutes is actually hours
-                            periods_delayed=(current_time - threshold_time).days
-                        )
-                else:
-                    # If not manually assigned, send to all agents in the category (batch-based or category-only)
-                    # Get the ticket creator to determine their batch
-                    creator = db.query(User).filter(User.id == ticket.created_by).first()
-                    
-                    if creator:
-                        # Get creator's batch
-                        creator_batches = [ub.batch_id for ub in creator.user_batches]
-                        
-                        # Get agents in the ticket's category
-                        category_agents_query = (
-                            db.query(User)
-                            .join(User.role)
-                            .join(User.user_categories)
-                            .filter(
-                                Role.name == "agent",
-                                UserCategory.category_id == ticket.category_id
-                            )
-                        )
-                        
-                        # If creator has batches, try to find agents in the same batch first
-                        batch_agents = []
-                        if creator_batches:
-                            batch_agents = (
-                                category_agents_query
-                                .join(User.user_batches)
-                                .filter(UserBatch.batch_id.in_(creator_batches))
-                                .all()
-                            )
-                        
-                        # If no batch agents found, fall back to all category agents
-                        agents_to_notify = batch_agents if batch_agents else category_agents_query.all()
-                        
-                        # Send delay notification to all relevant agents
-                        for agent in agents_to_notify:
-                            if agent.email:
-                                await email_service.send_delayed_ticket_notification(
-                                    email=agent.email,
-                                    ticket_id=ticket.id,
-                                    ticket_title=ticket.title,
-                                    role="agent",
-                                    created_at=ticket.created_at,
-                                    tat_hours=ticket.category.tat_minutes,  # tat_minutes is actually hours
-                                    periods_delayed=(current_time - threshold_time).days
-                                )
-                
-                # Always send to department supervisors
-                category = db.query(Category).filter(Category.id == ticket.category_id).first()
-                if category and category.department_id:
-                    supervisors = (
-                        db.query(User)
-                        .join(User.role)
-                        .join(User.user_departments)
-                        .filter(
-                            Role.name == "department-supervisor",
-                            UserDepartment.department_id == category.department_id
-                        )
-                        .all()
-                    )
-                    
-                    for supervisor in supervisors:
-                        if supervisor.email:
-                            await email_service.send_delayed_ticket_notification(
-                                email=supervisor.email,
-                                ticket_id=ticket.id,
-                                ticket_title=ticket.title,
-                                role="supervisor",
-                                created_at=ticket.created_at,
-                                tat_hours=ticket.category.tat_minutes,  # tat_minutes is actually hours
-                                periods_delayed=(current_time - threshold_time).days
-                            )
-            
-            except Exception as e:
-                logger.error(f"Error sending delayed ticket notifications: {str(e)}")
-    
-    if delayed_tickets:
-        db.commit()
-    
-    return delayed_tickets
-
-
-def get_tickets_by_agent_categories(agent_id: int, db: Session, skip: int = 0, limit: int = 1000, resolution_time_range: str = None, ageing: str = None, priority: str = None, status: str = None, delayed: str = None) -> List[Dict]:
-    """
-     Get all tickets visible to an agent:
-    1. Tickets manually assigned to this agent (assigned_to = agent_id)
-    2. Tickets auto-assigned (assigned_to IS NULL) where agent is in category+batch
-    3. Tickets with category-level fallback (no batch agents found for that ticket)
-    
-    Optional: Filter by resolution_time_range for closed tickets or ageing for open tickets
-    """
-    # Validate agent exists
-    agent = db.query(User).filter(User.id == agent_id).first()
-    if not agent:
-        return []
-
-    # Build base ticket query with eager loads
-    query = db.query(Ticket).options(
-        joinedload(Ticket.status),
-        joinedload(Ticket.category),
-        joinedload(Ticket.creator),
-        joinedload(Ticket.assignee)
-    )
-    
-    # If resolution_time_range is provided, filter for closed tickets only
-    if resolution_time_range:
-        query = query.join(Status, Ticket.status_id == Status.id)\
-            .filter(status_is_closed_or_na())
-    
-    # If ageing is provided, filter for open tickets only
-    if ageing:
-        query = query.join(Status, Ticket.status_id == Status.id)\
-            .filter(status_is_open())
-    
-    # Visibility: use the canonical mapping (batch+category preferred; fallback only if no batch-agents exist)
-    tam = build_ticket_agent_mapping_subquery(db)
-    query = query.join(tam, tam.c.ticket_id == Ticket.id).filter(tam.c.agent_id == agent_id)
-
-    tickets = query.order_by(Ticket.id.desc()).all()
-    
-    # Filter by status if provided
-    if status:
-        status_list = [s.strip() for s in status.split(',')]
-        tickets = [ticket for ticket in tickets if ticket.status and ticket.status.name in status_list]
-    
-    # Filter by delayed tickets if provided
-    if delayed and delayed.lower() == 'true':
-        tickets = [ticket for ticket in tickets if ticket.is_delayed]
-    
-    # If resolution_time_range is provided, filter by resolution time
-    if resolution_time_range:
-        filtered_tickets = []
-        for ticket in tickets:
-            if ticket.created_at and ticket.updated_at:
-                resolution_hours = (ticket.updated_at - ticket.created_at).total_seconds() / 3600
-                
-                if resolution_time_range == '8h' and resolution_hours <= 8:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == '24h' and 8 < resolution_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == '48h' and 24 < resolution_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif resolution_time_range == 'beyond_48h' and resolution_hours > 48:
-                    filtered_tickets.append(ticket)
-        
-        tickets = filtered_tickets[skip:skip+limit]
-    # If ageing is provided, filter by ticket age (for open tickets)
-    elif ageing:
-        from datetime import datetime, timezone
-        filtered_tickets = []
-        now = datetime.now(timezone.utc)
-        
-        for ticket in tickets:
-            if ticket.created_at:
-                # Make created_at timezone-aware if it isn't
-                created_at = ticket.created_at
-                if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
-                
-                ageing_hours = (now - created_at).total_seconds() / 3600
-                
-                if ageing == '24h' and ageing_hours <= 24:
-                    filtered_tickets.append(ticket)
-                elif ageing == '48h' and 24 < ageing_hours <= 48:
-                    filtered_tickets.append(ticket)
-                elif ageing == 'beyond_48h' and ageing_hours > 48:
-                    filtered_tickets.append(ticket)
-        
-        tickets = filtered_tickets[skip:skip+limit]
-    else:
-        tickets = tickets[skip:skip+limit]
-    
-    return [format_ticket(ticket, db) for ticket in tickets]
-
-def get_agent_ticket_dashboard(
+def get_tickets_by_agent_categories(
     agent_id: int,
     db: Session,
     skip: int = 0,
     limit: int = 3000,
-    program_id: int = None,
-    batch_id: int = None,
-) -> Dict:
-    """
-    Get a comprehensive view of tickets for an agent, including:
-    1. Tickets from all categories they are assigned to
-    2. Category-wise ticket breakdown
-    """
-    # Optimized: use canonical visibility mapping + SQL aggregates (avoid N+1 work in format_ticket)
-    tam = build_ticket_agent_mapping_subquery(db)
-
-    # Validate agent exists early
-    agent = db.query(User.id).filter(User.id == agent_id).first()
+    department_id: Optional[int] = None,
+    team_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    routing_stage: Optional[str] = None,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    delayed: Optional[str] = None,
+    scope: Optional[str] = "all",
+) -> List[Dict]:
+    agent = db.query(User).options(joinedload(User.role)).filter(User.id == agent_id).first()
     if not agent:
-        return {"tickets": [], "category_breakdown": []}
+        return []
 
-    # ---- Tickets (light payload) ----
-    # Apply program/batch filter before offset/limit (join after limit raises InvalidRequestError)
-    tickets_q = (
-        db.query(Ticket)
-        .join(tam, tam.c.ticket_id == Ticket.id)
-        .filter(tam.c.agent_id == agent_id)
+    query = _apply_scope_filter(_base_ticket_query(db), agent, scope)
+    query = _apply_common_filters(
+        query,
+        department_id=department_id,
+        team_id=team_id,
+        category_id=category_id,
+        routing_stage=routing_stage,
+        priority=priority,
+        status_name=status,
+        delayed=delayed,
+        resolution_time_range=resolution_time_range,
+        ageing=ageing,
     )
-    tickets_q = apply_creator_program_batch_filter(tickets_q, program_id, batch_id)
-    tickets_q = (
-        tickets_q
-        .options(
-            joinedload(Ticket.status),
-            joinedload(Ticket.category).joinedload(Category.department),
-            joinedload(Ticket.creator),
-            joinedload(Ticket.assignee),
-        )
-        .order_by(Ticket.id.desc())
-        .offset(skip)
-        .limit(limit)
-    )
-    tickets = tickets_q.all()
+    tickets = query.order_by(Ticket.created_at.desc()).offset(skip).limit(limit).all()
+    return [format_ticket(t, db) for t in tickets]
 
-    def _format_ticket_light(t: Ticket) -> Dict:
-        creator = t.creator
-        assignee = t.assignee
-        cat = t.category
-        st = t.status
-        return {
-            "id": t.id,
-            "title": t.title,
-            "description": t.description,
-            "category": {
-                "id": cat.id,
-                "name": cat.name,
-                "description": cat.description,
-                "department_id": cat.department_id,
-                "tat_minutes": cat.tat_minutes,
-            } if cat else None,
-            "status": {
-                "id": st.id,
-                "name": st.name,
-                "description": st.description,
-            } if st else None,
-            "attachments": t.attachments,
-            "is_delayed": t.is_delayed,
-            "created_by": {
-                "id": creator.id,
-                "name": creator.name,
-                "email": creator.email,
-                "batch_info": None,
-            } if creator else None,
-            "assigned_to": {
-                "id": assignee.id,
-                "name": assignee.name,
-                "email": assignee.email,
-                "batch_info": None,
-            } if assignee else None,
-            # category_agents omitted intentionally for dashboard performance
-            "category_agents": [],
-            "priority": t.priority,
-            "created_at": t.created_at,
-            "updated_at": t.updated_at,
-        }
 
-    ticket_dicts = [_format_ticket_light(t) for t in tickets]
-
-    # ---- Category breakdown (SQL aggregates) ----
-    from app.db.models.department import Department
-
-    breakdown_query = (
-        db.query(
-            Category.id.label("id"),
-            Category.name.label("name"),
-            Department.name.label("department_name"),
-            func.count(func.distinct(Ticket.id)).label("total"),
-            func.sum(case((Status.name == "open", 1), else_=0)).label("open"),
-            func.sum(case((status_is_in_progress(), 1), else_=0)).label("in_progress"),
-            func.sum(case((status_is_closed_or_na(), 1), else_=0)).label("closed"),
-            func.sum(case((status_is_not_applicable(), 1), else_=0)).label("not_applicable"),
-            func.sum(case((Ticket.is_delayed == True, 1), else_=0)).label("delayed"),
-        )
-        .select_from(Ticket)
-        .join(tam, tam.c.ticket_id == Ticket.id)
-        .join(Status, Ticket.status_id == Status.id)
-        .join(Category, Ticket.category_id == Category.id)
-        .join(Department, Category.department_id == Department.id)
-        .filter(tam.c.agent_id == agent_id)
-    )
-    breakdown_query = apply_creator_program_batch_filter(
-        breakdown_query, program_id, batch_id
-    )
-    breakdown_rows = breakdown_query.group_by(
-        Category.id, Category.name, Department.name
-    ).all()
-
-    breakdown = [
-        {
-            "id": r.id,
-            "name": r.name,
-            "department_name": r.department_name,
-            "total": int(r.total or 0),
-            "open": int(r.open or 0),
-            "in_progress": int(r.in_progress or 0),
-            "closed": int(r.closed or 0),
-            "not_applicable": int(r.not_applicable or 0),
-            "delayed": int(r.delayed or 0),
-        }
-        for r in breakdown_rows
-    ]
-
-    return {"tickets": ticket_dicts, "category_breakdown": breakdown}
-
-def get_first_agent_response(db: Session, ticket_id: int):
-    """
-    Get the first response from an actual agent (not admin, not ticket creator).
-    Returns the Thread object of the first agent response, or None if no agent has responded.
-    """
-    from app.db.models.thread import Thread
-    
-    # Get first response from an agent (not admin, not ticket creator)
-    first_response = (db.query(Thread)
-                     .join(User, Thread.user_id == User.id)
-                     .join(Role, User.role_id == Role.id)
-                     .filter(
-                         Thread.ticket_id == ticket_id,
-                         Thread.user_id != db.query(Ticket).filter(Ticket.id == ticket_id).first().created_by,
-                         Role.name == 'agent'  # Only count agent responses, not admin
-                     )
-                     .order_by(Thread.created_at.asc())
-                     .first())
-    
-    return first_response
-
-def calculate_first_response_time(db: Session, ticket_id: int) -> float:
-    """
-    Calculate first response time for a ticket in hours.
-    Returns the time difference between ticket creation and first agent response.
-    If no response exists, returns time from creation to now.
-    Excludes admin responses (only counts agent responses).
-    """
-    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    if not ticket:
-        return 0
-    
-    first_response = get_first_agent_response(db, ticket_id)
-    
-    ticket_created = normalize_datetime(ticket.created_at)
-    if first_response:
-        first_created = normalize_datetime(first_response.created_at)
-        # Calculate time difference in hours
-        time_diff = first_created - ticket_created
-        return time_diff.total_seconds() / 3600  # Convert to hours
-    else:
-        # No agent response yet, calculate from creation to now
-        current_time = datetime.now(timezone.utc)
-        time_diff = current_time - ticket_created
-        return time_diff.total_seconds() / 3600
-
-def get_overall_frt_metrics(
+def get_tickets_by_agent_categories_paginated(
+    agent_id: int,
     db: Session,
-    user: User = None,
-    program_id: int = None,
-    batch_id: int = None,
+    page: int = 1,
+    page_size: int = 20,
+    department_id: Optional[int] = None,
+    team_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    routing_stage: Optional[str] = None,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    frt_bucket: Optional[str] = None,
+    closure_sla: Optional[str] = None,
+    include_archived: Optional[bool] = False,
+    archived_only: Optional[bool] = False,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    delayed: Optional[str] = None,
+    search: Optional[str] = None,
+    scope: Optional[str] = "all",
+    **kwargs
 ) -> Dict:
-    """
-    Calculate overall FRT metrics using SQL aggregates.
-    Uses a subquery for first agent response per ticket.
-    Only responded tickets count toward the average.
-    """
-    from app.db.models.thread import Thread
+    agent = db.query(User).options(joinedload(User.role)).filter(User.id == agent_id).first()
+    if not agent:
+        return {"tickets": [], "total": 0, "page": page, "page_size": page_size, "total_pages": 1}
 
-    # Subquery: first agent response time per ticket
-    first_response_sq = (
-        db.query(
-            Thread.ticket_id,
-            func.min(Thread.created_at).label('first_response_at')
-        )
-        .join(User, Thread.user_id == User.id)
-        .join(Role, User.role_id == Role.id)
-        .filter(Role.name == 'agent')
-        .group_by(Thread.ticket_id)
-        .subquery('fr')
+    effective_scope = "all" if scope == "archived" else scope
+    query = _apply_scope_filter(_base_ticket_query(db), agent, effective_scope)
+    query = _apply_common_filters(
+        query,
+        department_id=department_id,
+        team_id=team_id,
+        category_id=category_id,
+        routing_stage=routing_stage,
+        priority=priority,
+        status_name=status,
+        delayed=delayed,
+        resolution_time_range=resolution_time_range,
+        ageing=ageing,
+        frt_bucket=frt_bucket,
+        closure_sla=closure_sla,
+        include_archived=include_archived,
+        archived_only=(archived_only or scope == "archived"),
+        search=search,
+        db=db,
     )
-
-    # FRT in hours (only for responded tickets)
-    frt_hours = extract('epoch',
-        first_response_sq.c.first_response_at - Ticket.created_at
-    ) / 3600.0
-
-    query = db.query(
-        func.count(Ticket.id).label('total_tickets'),
-        func.count(first_response_sq.c.first_response_at).label('responded_tickets'),
-        func.avg(frt_hours).label('avg_frt'),
-    ).outerjoin(first_response_sq, Ticket.id == first_response_sq.c.ticket_id)\
-     .filter(Ticket.created_at.isnot(None))
-
-    # Filter by department if user is manager/supervisor
-    if user and hasattr(user, 'role') and user.role:
-        if user.role.name in ['department-manager', 'department-supervisor']:
-            if user.user_departments:
-                dept_ids = [ud.department_id for ud in user.user_departments]
-                query = query.join(Category, Ticket.category_id == Category.id)\
-                    .filter(Category.department_id.in_(dept_ids))
-
-    query = apply_creator_program_batch_filter(query, program_id, batch_id)
-
-    row = query.one()
-    total = row.total_tickets or 0
-    responded = row.responded_tickets or 0
+    total = query.count()
+    offset = (page - 1) * page_size
+    tickets = query.order_by(Ticket.created_at.desc()).offset(offset).limit(page_size).all()
+    total_pages = max(1, math.ceil(total / page_size)) if page_size > 0 else 1
 
     return {
-        'average_frt_hours': round(float(row.avg_frt or 0), 2),
-        'total_tickets': total,
-        'responded_tickets': responded,
-        'pending_tickets': total - responded
+        "tickets": [format_ticket(t, db) for t in tickets],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
     }
 
-def get_agent_frt_metrics(
+
+def get_tickets_by_user(
+    user_id: int,
     db: Session,
-    user: User = None,
-    program_id: int = None,
-    batch_id: int = None,
+    skip: int = 0,
+    limit: int = 3000,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    delayed: Optional[str] = None,
 ) -> List[Dict]:
-    """
-    Calculate FRT metrics per agent using SQL aggregates.
-    FRT = time from ticket creation to the *first agent* response.
-    - Excludes admin/non-agent responses by design (Role.name == 'agent')
-    - IMPORTANT: tickets with no agent response are NOT counted yet
-    """
-    from app.db.models.thread import Thread
-    from app.db.models.user_department import UserDepartment
-
-    # Department filter for managers/supervisors
-    dept_ids = None
-    if user and hasattr(user, 'role') and user.role:
-        if user.role.name in ['department-manager', 'department-supervisor']:
-            if user.user_departments:
-                dept_ids = [ud.department_id for ud in user.user_departments]
-
-    # ---- Responded tickets only (first responder = the agent) ----
-    first_response_sq = (
-        db.query(
-            Thread.ticket_id,
-            func.min(Thread.created_at).label('first_response_at')
-        )
-        .join(User, Thread.user_id == User.id)
-        .join(Role, User.role_id == Role.id)
-        .filter(Role.name == 'agent', User.is_active == True)
-        .group_by(Thread.ticket_id)
-        .subquery('fr')
+    query = _base_ticket_query(db).filter(
+        or_(Ticket.created_by == user_id, Ticket.assigned_to == user_id)
     )
-
-    # Join back to Thread to get the user_id of the first responder
-    FirstThread = db.query(
-        Thread.ticket_id,
-        Thread.user_id.label('responder_id'),
-        Thread.created_at.label('response_at')
-    ).join(
-        first_response_sq,
-        and_(
-            Thread.ticket_id == first_response_sq.c.ticket_id,
-            Thread.created_at == first_response_sq.c.first_response_at
-        )
-    ).join(User, Thread.user_id == User.id)\
-     .join(Role, User.role_id == Role.id)\
-     .filter(Role.name == 'agent', User.is_active == True)\
-     .subquery('ft')
-
-    # FRT for responded tickets
-    responded_frt = extract('epoch', FirstThread.c.response_at - Ticket.created_at) / 3600.0
-
-    responded_query = db.query(
-        FirstThread.c.responder_id.label('agent_id'),
-        func.count(Ticket.id).label('responded'),
-        func.sum(responded_frt).label('total_frt'),
-    ).join(Ticket, Ticket.id == FirstThread.c.ticket_id)\
-     .filter(Ticket.created_at.isnot(None))
-
-    if dept_ids:
-        responded_query = responded_query.join(Category, Ticket.category_id == Category.id)\
-            .filter(Category.department_id.in_(dept_ids))
-
-    responded_query = apply_creator_program_batch_filter(
-        responded_query, program_id, batch_id
+    query = _apply_common_filters(
+        query,
+        priority=priority,
+        status_name=status,
+        delayed=delayed,
+        resolution_time_range=resolution_time_range,
+        ageing=ageing,
     )
+    tickets = query.order_by(Ticket.created_at.desc()).offset(skip).limit(limit).all()
+    return [format_ticket(t, db) for t in tickets]
 
-    responded_query = responded_query.group_by(FirstThread.c.responder_id)
-    responded_rows = {
-        r.agent_id: {"responded": r.responded, "total_frt": float(r.total_frt or 0)}
-        for r in responded_query.all()
+
+def get_tickets_by_user_paginated(
+    user_id: int,
+    db: Session,
+    page: int = 1,
+    page_size: int = 20,
+    resolution_time_range: Optional[str] = None,
+    ageing: Optional[str] = None,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    delayed: Optional[str] = None,
+    search: Optional[str] = None,
+    **kwargs
+) -> Dict:
+    query = _base_ticket_query(db).filter(
+        or_(Ticket.created_by == user_id, Ticket.assigned_to == user_id)
+    )
+    query = _apply_common_filters(
+        query,
+        priority=priority,
+        status_name=status,
+        delayed=delayed,
+        resolution_time_range=resolution_time_range,
+        ageing=ageing,
+        search=search,
+    )
+    total = query.count()
+    offset = (page - 1) * page_size
+    tickets = query.order_by(Ticket.created_at.desc()).offset(offset).limit(page_size).all()
+    total_pages = max(1, math.ceil(total / page_size)) if page_size > 0 else 1
+
+    return {
+        "tickets": [format_ticket(t, db) for t in tickets],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
     }
 
-    # ---- Combine: get all active agents ----
-    agents_query = db.query(User.id, User.name, User.email)\
-        .join(Role, User.role_id == Role.id)\
-        .filter(Role.name == 'agent', User.is_active == True)
 
-    if dept_ids:
-        agents_query = agents_query.join(UserCategory, User.id == UserCategory.user_id)\
-            .join(Category, UserCategory.category_id == Category.id)\
-            .filter(Category.department_id.in_(dept_ids)).distinct()
-
-    agents = agents_query.all()
-
-    agent_metrics = []
-    for agent in agents:
-        resp = responded_rows.get(agent.id, {"responded": 0, "total_frt": 0})
-        responded_count = resp["responded"]
-        total_frt = resp["total_frt"]
-
-        # Only responded tickets are counted
-        total_tickets = responded_count
-        pending_count = 0
-        avg_frt = total_frt / responded_count if responded_count > 0 else 0
-
-        agent_metrics.append({
-            'agent_id': agent.id,
-            'agent_name': agent.name,
-            'agent_email': agent.email,
-            'average_frt_hours': round(avg_frt, 2),
-            'total_tickets': total_tickets,
-            'responded_tickets': responded_count,
-            'pending_tickets': pending_count
-        })
-
-    agent_metrics.sort(key=lambda x: x['average_frt_hours'])
-    return agent_metrics
+def get_tickets_by_department(department_id: int, db: Session, skip: int = 0, limit: int = 100) -> List[Dict]:
+    tickets = (
+        _base_ticket_query(db)
+        .filter(Ticket.department_id == department_id)
+        .order_by(Ticket.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return [format_ticket(t, db) for t in tickets]
 
 
-_PRIORITY_RANK = {"low": 1, "medium": 2, "high": 3}
+def get_tickets_by_category(category_id: int, db: Session, skip: int = 0, limit: int = 100) -> List[Dict]:
+    tickets = (
+        _base_ticket_query(db)
+        .filter(Ticket.category_id == category_id)
+        .order_by(Ticket.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return [format_ticket(t, db) for t in tickets]
 
 
-def _priority_from_frt_hours(frt_hours: float) -> str:
-    """FRT-based priority: <12h low, 12–20h medium, ≥20h high."""
-    if frt_hours >= 20:
-        return "high"
-    if frt_hours >= 12:
-        return "medium"
-    return "low"
+def get_tickets_by_agent(agent_id: int, db: Session, skip: int = 0, limit: int = 100) -> List[Dict]:
+    tickets = (
+        _base_ticket_query(db)
+        .filter(Ticket.assigned_to == agent_id)
+        .order_by(Ticket.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return [format_ticket(t, db) for t in tickets]
 
 
-def _priority_from_closure_sla_hours(age_hours: float, is_academic_affairs: bool) -> str:
-    """
-    Closure-SLA-based priority (matches SLA Health buckets).
-    Approaching (High bucket) and Breached both map to high priority.
-    """
-    if is_academic_affairs:
-        # 120h scheme: Low <60 | Medium 60–96 | High 96–120 | Breached >120
-        if age_hours > 96:
-            return "high"
-        if age_hours >= 60:
-            return "medium"
-        return "low"
+def get_agent_ticket_dashboard(agent_id: int, db: Session, skip: int = 0, limit: int = 3000, **kwargs) -> Dict:
+    agent = db.query(User).options(joinedload(User.role)).filter(User.id == agent_id).first()
+    role_name = agent.role.name if agent and agent.role else ""
+    scope = "my_requests" if role_name in ("employee", "candidate") else "assigned_to_me"
+    tickets = get_tickets_by_agent_categories(agent_id, db, skip=skip, limit=limit, scope=scope)
+    open_count = sum(1 for t in tickets if t["status"] and t["status"]["name"].lower() == "open")
+    in_prog_count = sum(1 for t in tickets if t["status"] and t["status"]["name"].lower() == "in-progress")
+    closed_count = sum(1 for t in tickets if t["status"] and t["status"]["name"].lower() in ["closed", "resolved"])
 
-    # 72h scheme: Low <36 | Medium 36–60 | High 60–72 | Breached >72
-    if age_hours > 60:
-        return "high"
-    if age_hours >= 36:
-        return "medium"
-    return "low"
+    cat_map: Dict[str, Dict] = {}
+    for t in tickets:
+        cat_name = t["category"]["name"] if t.get("category") else "General"
+        dept_name = t["department"]["name"] if t.get("department") else "General"
+        if cat_name not in cat_map:
+            cat_map[cat_name] = {
+                "name": cat_name,
+                "category": cat_name,
+                "department_name": dept_name,
+                "total": 0,
+                "open": 0,
+                "in_progress": 0,
+                "closed": 0,
+                "not_applicable": 0,
+                "delayed": 0,
+            }
+        cat_map[cat_name]["total"] += 1
+        st = t["status"]["name"].lower() if t.get("status") else "open"
+        if st == "open":
+            cat_map[cat_name]["open"] += 1
+        elif st == "in-progress":
+            cat_map[cat_name]["in_progress"] += 1
+        elif st in ["closed", "resolved"]:
+            cat_map[cat_name]["closed"] += 1
+        elif st == "not-applicable":
+            cat_map[cat_name]["not_applicable"] += 1
+        if t.get("is_delayed"):
+            cat_map[cat_name]["delayed"] += 1
+
+    return {
+        "total": len(tickets),
+        "open": open_count,
+        "in_progress": in_prog_count,
+        "closed": closed_count,
+        "tickets": tickets,
+        "category_breakdown": list(cat_map.values()),
+    }
 
 
-def _worse_priority(a: str, b: str) -> str:
-    """Return the higher urgency of two priorities."""
-    return a if _PRIORITY_RANK.get(a, 0) >= _PRIORITY_RANK.get(b, 0) else b
+def _frt_ticket_pairs(db: Session, current_user=None, start_date=None, end_date=None):
+    """Return (tickets, {ticket_id: first_reply_hours}) scoped to current_user's role/department."""
+    from app.core.auth import is_global_viewer
+
+    q = db.query(Ticket).filter(Ticket.is_archived == False)
+    if current_user is not None and not is_global_viewer(current_user):
+        dept_id = getattr(current_user, "department_id", None)
+        if not dept_id:
+            return [], {}
+        q = q.filter(Ticket.department_id == dept_id)
+    if start_date:
+        q = q.filter(Ticket.created_at >= start_date)
+    if end_date:
+        q = q.filter(Ticket.created_at <= end_date)
+
+    tickets = q.all()
+    if not tickets:
+        return [], {}
+
+    ticket_ids = [t.id for t in tickets]
+    creator_by_tid = {t.id: t.created_by for t in tickets}
+    created_by_tid = {t.id: normalize_datetime(t.created_at) for t in tickets}
+
+    replies = (
+        db.query(Thread.ticket_id, Thread.user_id, Thread.created_at)
+        .filter(Thread.ticket_id.in_(ticket_ids), Thread.is_system == False)
+        .order_by(Thread.created_at.asc())
+        .all()
+    )
+    first_reply_hours: Dict[int, float] = {}
+    for tid, uid, reply_at in replies:
+        if tid in first_reply_hours or uid == creator_by_tid.get(tid):
+            continue
+        t_created = created_by_tid.get(tid)
+        r_dt = normalize_datetime(reply_at)
+        if t_created and r_dt:
+            first_reply_hours[tid] = max(0.0, (r_dt - t_created).total_seconds() / 3600.0)
+
+    return tickets, first_reply_hours
+
+
+def get_overall_frt_metrics(db: Session, current_user=None, start_date=None, end_date=None, **kwargs) -> Dict:
+    tickets, first_reply_hours = _frt_ticket_pairs(db, current_user, start_date, end_date)
+    total = len(tickets)
+    responded = len(first_reply_hours)
+    avg_frt = round(sum(first_reply_hours.values()) / responded, 2) if responded else 0.0
+    return {
+        "average_frt_hours": avg_frt,
+        "total_tickets": total,
+        "responded_tickets": responded,
+        "pending_tickets": max(0, total - responded),
+    }
+
+
+def get_agent_frt_metrics(db: Session, current_user=None, start_date=None, end_date=None, **kwargs) -> List[Dict]:
+    tickets, first_reply_hours = _frt_ticket_pairs(db, current_user, start_date, end_date)
+    assigned_ids = {t.assigned_to for t in tickets if t.assigned_to}
+    if not assigned_ids:
+        return []
+
+    users_by_id = {u.id: u for u in db.query(User).filter(User.id.in_(assigned_ids)).all()}
+    agg: Dict[int, Dict] = {}
+    for t in tickets:
+        aid = t.assigned_to
+        if not aid or aid not in users_by_id:
+            continue
+        if aid not in agg:
+            u = users_by_id[aid]
+            agg[aid] = {
+                "agent_id": aid,
+                "agent_name": u.name,
+                "agent_email": u.email,
+                "total_tickets": 0,
+                "responded_tickets": 0,
+                "_hours_sum": 0.0,
+            }
+        agg[aid]["total_tickets"] += 1
+        if t.id in first_reply_hours:
+            agg[aid]["responded_tickets"] += 1
+            agg[aid]["_hours_sum"] += first_reply_hours[t.id]
+
+    res = []
+    for entry in agg.values():
+        hrs = entry.pop("_hours_sum")
+        resp = entry["responded_tickets"]
+        entry["pending_tickets"] = max(0, entry["total_tickets"] - resp)
+        entry["average_frt_hours"] = round(hrs / resp, 2) if resp else 0.0
+        res.append(entry)
+    res.sort(key=lambda x: x["average_frt_hours"], reverse=True)
+    return res
+
+
+def _effective_sla_limits(ticket: Ticket, cfg) -> tuple[float, float, float]:
+    """Return (medium_hours, high_hours, overdue_hours), tightening to Category.tat_minutes when stricter."""
+    cat_tat_hours = (
+        ticket.category.tat_minutes / 60.0
+        if getattr(ticket, "category", None) and getattr(ticket.category, "tat_minutes", None)
+        else None
+    )
+    if cat_tat_hours and cat_tat_hours > 0 and cat_tat_hours < cfg.sla_high_max_hours:
+        return (
+            min(float(cfg.sla_low_max_hours), round(cat_tat_hours * 0.5, 2)),
+            min(float(cfg.sla_medium_max_hours), round(cat_tat_hours * 0.85, 2)),
+            cat_tat_hours,
+        )
+    return float(cfg.sla_low_max_hours), float(cfg.sla_medium_max_hours), float(cfg.sla_high_max_hours)
+
+
+async def check_delayed_tickets(db: Session, email_service: EmailService = None) -> List[Ticket]:
+    """Mark active tickets overdue if age exceeds global sla_high_max_hours or stricter Category.tat_minutes (never auto-closes)."""
+    cfg = settings_repository.get_settings(db)
+    now = datetime.now(timezone.utc)
+    active_tickets = (
+        db.query(Ticket)
+        .options(joinedload(Ticket.category))
+        .join(Status, Ticket.status_id == Status.id)
+        .filter(
+            func.lower(Status.name).in_(["open", "in-progress", "in progress"]),
+            Ticket.is_delayed == False,
+            Ticket.is_archived == False,
+        )
+        .all()
+    )
+    delayed = []
+    for t in active_tickets:
+        created = normalize_datetime(t.created_at)
+        if not created:
+            continue
+        _, _, overdue_limit = _effective_sla_limits(t, cfg)
+        if (now - created).total_seconds() / 3600.0 > overdue_limit:
+            t.is_delayed = True
+            _log_activity(db, t.id, None, "MARKED_OVERDUE", "false", f">{overdue_limit:g}h")
+            delayed.append(t)
+    if delayed:
+        with transactional(db):
+            pass
+    return delayed
 
 
 def update_ticket_priority_by_frt(db: Session) -> List[Dict]:
     """
-    Update priority of open/in-progress tickets using both:
-      1) FRT (first agent response time)
-      2) Closure SLA age (same thresholds as SLA Health)
-
-    Final priority = worse of the two (max urgency).
-    So a ticket with fast FRT but breached closure SLA becomes High.
+    Auto-escalate active ticket priority based on Admin SLA aging hours or stricter Category.tat_minutes.
+    Never auto-closes tickets.
     """
-    try:
-        open_status = db.query(Status).filter(Status.name == "open").first()
-        in_progress_status = db.query(Status).filter(Status.name == "in-progress").first()
-
-        if not open_status or not in_progress_status:
-            logger.warning("Could not find 'open' or 'in-progress' status")
-            return []
-
-        tickets = (
-            db.query(Ticket)
-            .options(joinedload(Ticket.category).joinedload(Category.department))
-            .filter(Ticket.status_id.in_([open_status.id, in_progress_status.id]))
-            .all()
-        )
-
-        updated_tickets = []
-        current_time = datetime.now(timezone.utc)
-
-        for ticket in tickets:
-            if not ticket.created_at:
-                continue
-
-            first_agent_response = (
-                db.query(Thread)
-                .filter(
-                    Thread.ticket_id == ticket.id,
-                    Thread.user_id != ticket.created_by,
-                )
-                .join(User)
-                .filter(User.role.has(Role.name == "agent"))
-                .order_by(Thread.created_at.asc())
-                .first()
-            )
-
-            ticket_created = normalize_datetime(ticket.created_at)
-
-            if first_agent_response:
-                first_response_time = normalize_datetime(first_agent_response.created_at)
-                frt_hours = (first_response_time - ticket_created).total_seconds() / 3600
-            else:
-                frt_hours = (current_time - ticket_created).total_seconds() / 3600
-
-            age_hours = (current_time - ticket_created).total_seconds() / 3600
-            dept_name = (
-                ticket.category.department.name
-                if ticket.category and ticket.category.department
-                else ""
-            ) or ""
-            is_academic_affairs = "academic affairs" in dept_name.lower()
-
-            frt_priority = _priority_from_frt_hours(frt_hours)
-            sla_priority = _priority_from_closure_sla_hours(age_hours, is_academic_affairs)
-            new_priority = _worse_priority(frt_priority, sla_priority)
-
-            if ticket.priority != new_priority:
-                old_priority = ticket.priority
-                ticket.priority = new_priority
-                ticket.updated_at = current_time
-                db.commit()
-
-                updated_tickets.append({
-                    "ticket_id": ticket.id,
-                    "title": ticket.title,
-                    "old_priority": old_priority,
-                    "new_priority": new_priority,
-                    "frt_hours": round(frt_hours, 2),
-                    "age_hours": round(age_hours, 2),
-                    "frt_priority": frt_priority,
-                    "sla_priority": sla_priority,
-                    "has_response": first_agent_response is not None,
-                })
-
-                logger.info(
-                    f"Updated ticket #{ticket.id} priority {old_priority} → {new_priority} "
-                    f"(FRT={frt_priority}/{frt_hours:.1f}h, SLA={sla_priority}/{age_hours:.1f}h)"
-                )
-
-        return updated_tickets
-
-    except Exception as e:
-        logger.error(f"Error updating ticket priorities by FRT/SLA: {str(e)}")
+    cfg = settings_repository.get_settings(db)
+    if not cfg.auto_escalate_priority:
         return []
+
+    now = datetime.now(timezone.utc)
+    active_tickets = (
+        db.query(Ticket)
+        .options(joinedload(Ticket.category))
+        .join(Status, Ticket.status_id == Status.id)
+        .filter(
+            func.lower(Status.name).in_(["open", "in-progress", "in progress"]),
+            Ticket.is_archived == False,
+        )
+        .all()
+    )
+
+    rank = {"low": 1, "medium": 2, "high": 3, "urgent": 4}
+    updated = []
+    for t in active_tickets:
+        created = normalize_datetime(t.created_at)
+        if not created:
+            continue
+        age_hours = (now - created).total_seconds() / 3600.0
+        med_hours, high_hours, _ = _effective_sla_limits(t, cfg)
+        if age_hours > high_hours:
+            target = "high"
+        elif age_hours > med_hours:
+            target = "medium"
+        else:
+            target = "low"
+
+        current_prio = (t.priority or "low").lower()
+        if rank.get(target, 1) > rank.get(current_prio, 1):
+            t.priority = target
+            _log_activity(db, t.id, None, "PRIORITY_AUTO_ESCALATED", current_prio, target)
+            updated.append({"ticket_id": t.id, "old": current_prio, "new": target})
+
+    if updated:
+        with transactional(db):
+            pass
+    return updated
+
+
+def archive_resolved_tickets(db: Session) -> List[int]:
+    """
+    Soft-archive closed/resolved tickets past Admin-configured retention window.
+    Always preserves full DB record, threads, and activity history; does nothing when toggle is OFF.
+    """
+    cfg = settings_repository.get_settings(db)
+    if not cfg.auto_archive_enabled:
+        return []
+
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=cfg.auto_archive_after_hours)
+    candidates = (
+        db.query(Ticket)
+        .join(Status, Ticket.status_id == Status.id)
+        .filter(
+            func.lower(Status.name).in_(["closed", "resolved"]),
+            Ticket.is_archived == False,
+            func.coalesce(Ticket.closed_at, Ticket.updated_at) <= cutoff,
+        )
+        .all()
+    )
+    archived_ids = []
+    for t in candidates:
+        t.is_archived = True
+        t.archived_at = now
+        _log_activity(db, t.id, None, "TICKET_ARCHIVED", "false", f"after_{cfg.auto_archive_after_hours}h")
+        archived_ids.append(t.id)
+
+    if archived_ids:
+        with transactional(db):
+            pass
+    return archived_ids
