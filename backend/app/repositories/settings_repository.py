@@ -187,7 +187,15 @@ def ensure_schema_ready(db: Session) -> None:
         );
     """))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_archived ON tickets(is_archived);"))
-    db.execute(text("INSERT INTO system_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;"))
+    db.execute(text("""
+        INSERT INTO system_settings (
+            id, frt_low_max_hours, frt_medium_max_hours, frt_high_max_hours,
+            sla_low_max_hours, sla_medium_max_hours, sla_high_max_hours,
+            auto_escalate_priority, auto_archive_enabled, auto_archive_after_hours
+        )
+        VALUES (1, 12, 20, 24, 20, 45, 70, TRUE, FALSE, 168)
+        ON CONFLICT (id) DO NOTHING;
+    """))
     db.commit()
 
 
