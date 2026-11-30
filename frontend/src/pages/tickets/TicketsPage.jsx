@@ -239,6 +239,11 @@ const TicketsPage = () => {
     fetchStatus();
     fetchRoles();
     fetchTickets();
+
+    const intervalId = setInterval(() => {
+      fetchTickets();
+    }, 30000);
+    return () => clearInterval(intervalId);
   }, [filters, selectedAgent, dateRange, resolutionTimeFilter, agentIdFilter, priorityFilter, delayedFilter, frtBucketFilter, closureSlaFilter, statusFilter, searchQuery, departmentFilter, categoryFilter, batchFilter, programFilter, universityFilter, startDateFilter, endDateFilter, ticketScope, isInitialized, currentPage]);
 
   const fetchStatus = async () => {

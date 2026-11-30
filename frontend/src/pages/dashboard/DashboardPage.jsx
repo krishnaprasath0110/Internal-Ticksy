@@ -268,6 +268,14 @@ const DashboardPage = () => {
       if (user.role?.name === ROLES.AGENT) {
         fetchAgentDashboard(user.id);
       }
+
+      const intervalId = setInterval(() => {
+        fetchTicketCounts();
+        if (user.role?.name === ROLES.AGENT) {
+          fetchAgentDashboard(user.id);
+        }
+      }, 30000);
+      return () => clearInterval(intervalId);
     }
   }, [user]);
 

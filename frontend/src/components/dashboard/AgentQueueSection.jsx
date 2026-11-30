@@ -87,6 +87,10 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
 
   useEffect(() => {
     fetchQueues();
+    const intervalId = setInterval(() => {
+      fetchQueues();
+    }, 30000);
+    return () => clearInterval(intervalId);
   }, [fetchQueues]);
 
   const handleClaimTicket = async (ticket) => {
