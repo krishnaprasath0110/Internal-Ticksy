@@ -159,68 +159,99 @@ const AgentsList = ({ agents, selectedAgent, onAgentSelect }) => {
           }}
         >
           {filteredAgents.length > 0 ? (
-            filteredAgents.map((agent) => (
-              <Fade key={agent.id} in={true} style={{ transitionDelay: '50ms' }}>
-                <ListItem
-                  button
-                  onClick={() => onAgentSelect(agent)}
-                  selected={selectedAgent?.id === agent.id}
+            Object.entries(
+              filteredAgents.reduce((groups, agent) => {
+                const deptLabel =
+                  agent?.department?.name ||
+                  (agent?.is_initial_agent ? 'Initial Support Group' : 'Unassigned');
+                if (!groups[deptLabel]) groups[deptLabel] = [];
+                groups[deptLabel].push(agent);
+                return groups;
+              }, {})
+            ).map(([deptLabel, deptAgents]) => (
+              <Box key={deptLabel}>
+                <Box
                   sx={{
-                    borderBottom: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)'}`,
-                    transition: 'all 0.2s ease-in-out',
-                    '&.Mui-selected': {
-                      backgroundColor: theme => theme.palette.mode === 'dark' 
-                        ? 'rgba(99, 102, 241, 0.15)' 
-                        : 'rgba(99, 102, 241, 0.1)',
-                      '&:hover': {
-                        backgroundColor: theme => theme.palette.mode === 'dark' 
-                          ? 'rgba(99, 102, 241, 0.2)' 
-                          : 'rgba(99, 102, 241, 0.15)',
-                      },
-                    },
-                    '&:hover': {
-                      backgroundColor: theme => theme.palette.mode === 'dark' 
-                        ? 'rgba(255, 255, 255, 0.05)' 
-                        : 'rgba(0, 0, 0, 0.04)',
-                      transform: 'translateY(-1px)',
-                    },
+                    px: 2,
+                    py: 0.75,
+                    bgcolor: isDarkMode ? 'rgba(255,255,255,0.06)' : '#f1f5f9',
+                    borderBottom: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.08)' : '#e2e8f0'}`,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
                   }}
                 >
-                  <ListItemAvatar>
-                    <Avatar 
-                      sx={{ 
-                        bgcolor: selectedAgent?.id === agent.id 
-                          ? 'primary.main' 
-                          : isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)',
-                        color: selectedAgent?.id === agent.id 
-                          ? 'white' 
-                          : 'text.primary',
+                  <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5, color: 'text.secondary' }}>
+                    {deptLabel}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {deptAgents.length}
+                  </Typography>
+                </Box>
+                {deptAgents.map((agent) => (
+                  <Fade key={agent.id} in={true} style={{ transitionDelay: '50ms' }}>
+                    <ListItem
+                      button
+                      onClick={() => onAgentSelect(agent)}
+                      selected={selectedAgent?.id === agent.id}
+                      sx={{
+                        borderBottom: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)'}`,
+                        transition: 'all 0.2s ease-in-out',
+                        '&.Mui-selected': {
+                          backgroundColor: theme => theme.palette.mode === 'dark' 
+                            ? 'rgba(99, 102, 241, 0.15)' 
+                            : 'rgba(99, 102, 241, 0.1)',
+                          '&:hover': {
+                            backgroundColor: theme => theme.palette.mode === 'dark' 
+                              ? 'rgba(99, 102, 241, 0.2)' 
+                              : 'rgba(99, 102, 241, 0.15)',
+                          },
+                        },
+                        '&:hover': {
+                          backgroundColor: theme => theme.palette.mode === 'dark' 
+                            ? 'rgba(255, 255, 255, 0.05)' 
+                            : 'rgba(0, 0, 0, 0.04)',
+                          transform: 'translateY(-1px)',
+                        },
                       }}
                     >
-                      {agent.name ? agent.name[0].toUpperCase() : <PersonOutline />}
-                    </Avatar>
-                  </ListItemAvatar>
-                  <ListItemText
-                    primary={agent.name}
-                    primaryTypographyProps={{
-                      style: {
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        fontWeight: selectedAgent?.id === agent.id ? 600 : 400,
-                      },
-                    }}
-                    secondary={agent.email}
-                    secondaryTypographyProps={{
-                      style: {
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      },
-                    }}
-                  />
-                </ListItem>
-              </Fade>
+                      <ListItemAvatar>
+                        <Avatar 
+                          sx={{ 
+                            bgcolor: selectedAgent?.id === agent.id 
+                              ? 'primary.main' 
+                              : isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)',
+                            color: selectedAgent?.id === agent.id 
+                              ? 'white' 
+                              : 'text.primary',
+                          }}
+                        >
+                          {agent.name ? agent.name[0].toUpperCase() : <PersonOutline />}
+                        </Avatar>
+                      </ListItemAvatar>
+                      <ListItemText
+                        primary={agent.name}
+                        primaryTypographyProps={{
+                          style: {
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            fontWeight: selectedAgent?.id === agent.id ? 600 : 400,
+                          },
+                        }}
+                        secondary={agent.team?.name ? `${agent.team.name} • ${agent.email}` : agent.email}
+                        secondaryTypographyProps={{
+                          style: {
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          },
+                        }}
+                      />
+                    </ListItem>
+                  </Fade>
+                ))}
+              </Box>
             ))
           ) : (
             <Box sx={{ p: 3, textAlign: 'center' }}>

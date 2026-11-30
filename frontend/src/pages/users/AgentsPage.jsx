@@ -540,11 +540,33 @@ const AgentsPage = () => {
                             className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
                           >
                             <option value="">-- Select Active Replacement --</option>
-                            {(removalImpact.eligible_replacements || []).map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name} ({c.role_name}{c.department_name ? ` - ${c.department_name}` : ''}{c.team_name ? ` / ${c.team_name}` : ''})
-                              </option>
-                            ))}
+                            {(() => {
+                              const all = removalImpact.eligible_replacements || [];
+                              const sameDept = all.filter((c) => removalImpact.department_id && c.department_id === removalImpact.department_id);
+                              const otherDept = all.filter((c) => !removalImpact.department_id || c.department_id !== removalImpact.department_id);
+                              return (
+                                <>
+                                  {sameDept.length > 0 && (
+                                    <optgroup label={`${removalImpact.department_name || 'Same Department'} (Priority)`}>
+                                      {sameDept.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                          {c.name} ({c.role_name}{c.team_name ? ` - ${c.team_name}` : ''})
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  {otherDept.length > 0 && (
+                                    <optgroup label="Other Departments & Global">
+                                      {otherDept.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                          {c.name} ({c.role_name}{c.department_name ? ` - ${c.department_name}` : ''}{c.team_name ? ` / ${c.team_name}` : ''})
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </select>
                         </div>
                       ) : (

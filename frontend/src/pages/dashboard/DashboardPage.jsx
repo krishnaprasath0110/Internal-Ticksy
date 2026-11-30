@@ -231,10 +231,30 @@ const DashboardPage = () => {
     ? batches.filter((b) => String(b.program_id) === String(selectedProgramId))
     : batches;
 
-  const filteredAgents = useMemo(
-    () => filterAgentsByProgramBatch(agents, selectedProgramId, selectedBatchId, batches),
-    [agents, selectedProgramId, selectedBatchId, batches]
+  const [selectedDepartmentFilter, setSelectedDepartmentFilter] = useState('all');
+
+  const agentOnlyList = useMemo(
+    () => (agents || []).filter((a) => a?.role?.name === ROLES.AGENT),
+    [agents]
   );
+
+  const departmentOptions = useMemo(() => {
+    const map = new Map();
+    agentOnlyList.forEach((a) => {
+      const deptName = a?.department?.name || (a?.is_initial_agent ? 'Initial Support Group' : 'Unassigned');
+      const key = a?.department_id ? String(a.department_id) : (a?.is_initial_agent ? 'initial' : 'unassigned');
+      if (!map.has(key)) map.set(key, deptName);
+    });
+    return Array.from(map.entries()).map(([key, name]) => ({ key, name }));
+  }, [agentOnlyList]);
+
+  const filteredAgents = useMemo(() => {
+    const base = filterAgentsByProgramBatch(agentOnlyList, selectedProgramId, selectedBatchId, batches);
+    if (selectedDepartmentFilter === 'all') return base;
+    if (selectedDepartmentFilter === 'initial') return base.filter((a) => !a?.department_id && a?.is_initial_agent);
+    if (selectedDepartmentFilter === 'unassigned') return base.filter((a) => !a?.department_id && !a?.is_initial_agent);
+    return base.filter((a) => String(a?.department_id) === String(selectedDepartmentFilter));
+  }, [agentOnlyList, selectedProgramId, selectedBatchId, batches, selectedDepartmentFilter]);
 
   const showProgramBatchFilters = [
     ROLES.ADMIN,
@@ -661,10 +681,33 @@ const DashboardPage = () => {
             border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
           }}
         >
-          <Box sx={{ p: 2, bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)' }}>
+          <Box sx={{ p: 2, bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
-              {isGlobalViewer(user) ? 'Organization Agent Workload' : `${getDepartmentName()} Department Agent Workload`}
+              {isGlobalViewer(user) ? 'Organization Agent Workload (By Department)' : `${getDepartmentName()} Department Agent Workload`}
             </Typography>
+            {isGlobalViewer(user) && departmentOptions.length > 0 && (
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                <Chip
+                  label={`All (${agentOnlyList.length})`}
+                  size="small"
+                  color={selectedDepartmentFilter === 'all' ? 'primary' : 'default'}
+                  variant={selectedDepartmentFilter === 'all' ? 'filled' : 'outlined'}
+                  onClick={() => setSelectedDepartmentFilter('all')}
+                  sx={{ cursor: 'pointer', fontWeight: 600 }}
+                />
+                {departmentOptions.map((dept) => (
+                  <Chip
+                    key={dept.key}
+                    label={dept.name}
+                    size="small"
+                    color={selectedDepartmentFilter === dept.key ? 'primary' : 'default'}
+                    variant={selectedDepartmentFilter === dept.key ? 'filled' : 'outlined'}
+                    onClick={() => setSelectedDepartmentFilter(dept.key)}
+                    sx={{ cursor: 'pointer', fontWeight: 600 }}
+                  />
+                ))}
+              </Box>
+            )}
           </Box>
           <Divider />
           <Grid container>
@@ -687,11 +730,84 @@ const DashboardPage = () => {
                       <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
                     </Box>
                   ) : (
-                    <AgentMetrics
-                      agent={selectedAgent}
-                      tickets={agentDashboardData?.tickets || []}
-                      categoryBreakdown={agentDashboardData?.category_breakdown || []}
-                    />
+                    <>
+                      <AgentMetrics
+                        agent={selectedAgent}
+                        tickets={agentDashboardData?.tickets || []}
+                        categoryBreakdown={agentDashboardData?.category_breakdown || []}
+                      />
+                      <Box sx={{ mt: 3 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
+                          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                            Assigned Tickets ({(agentDashboardData?.tickets || []).length})
+                          </Typography>
+                          <Button
+                            component={Link}
+                            to={`/tickets?agent_id=${selectedAgent.id}`}
+                            size="small"
+                            sx={{ textTransform: 'none' }}
+                          >
+                            View All &rarr;
+                          </Button>
+                        </Box>
+                        {(agentDashboardData?.tickets || []).length === 0 ? (
+                          <Typography variant="body2" color="text.secondary">
+                            No tickets currently assigned to {selectedAgent.name}.
+                          </Typography>
+                        ) : (
+                          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 280, overflowY: 'auto' }}>
+                            {(agentDashboardData?.tickets || []).slice(0, 15).map((t) => (
+                              <Link
+                                key={t.id}
+                                to={`/tickets/${t.id}`}
+                                style={{ textDecoration: 'none' }}
+                              >
+                                <Paper
+                                  elevation={0}
+                                  sx={{
+                                    p: 1.25,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 1.5,
+                                    border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.08)' : '#e2e8f0'}`,
+                                    borderRadius: 1.5,
+                                    '&:hover': {
+                                      bgcolor: isDarkMode ? 'rgba(255,255,255,0.04)' : '#f8fafc',
+                                    },
+                                  }}
+                                >
+                                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                                    <Typography variant="body2" sx={{ fontWeight: 600, color: 'text.primary' }} noWrap>
+                                      #{t.id} &middot; {t.title}
+                                    </Typography>
+                                    <Typography variant="caption" color="text.secondary" noWrap display="block">
+                                      {t.category?.name || 'Uncategorized'}
+                                      {t.team?.name ? ` • ${t.team.name}` : ''}
+                                      {t.sender_email ? ` • ${t.sender_email}` : ''}
+                                    </Typography>
+                                  </Box>
+                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
+                                    <Chip
+                                      label={(t.priority || 'medium').toUpperCase()}
+                                      size="small"
+                                      color={t.priority === 'high' ? 'error' : t.priority === 'low' ? 'success' : 'warning'}
+                                      variant="outlined"
+                                      sx={{ height: 22, fontSize: '0.7rem', fontWeight: 700 }}
+                                    />
+                                    <Chip
+                                      label={t.status?.description || t.status?.name || 'Open'}
+                                      size="small"
+                                      sx={{ height: 22, fontSize: '0.7rem', fontWeight: 600 }}
+                                    />
+                                  </Box>
+                                </Paper>
+                              </Link>
+                            ))}
+                          </Box>
+                        )}
+                      </Box>
+                    </>
                   )
                 ) : (
                   <Box sx={{
