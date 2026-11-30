@@ -452,10 +452,15 @@ def get_removal_impact(db: Session, user_id: int) -> Dict:
         .options(joinedload(User.role), joinedload(User.department), joinedload(User.team))
         .filter(User.id != user_id, User.is_active == True, Role.name.notin_(["watcher"]))
     )
-    if target.department_id:
-        candidates_q = candidates_q.filter(
-            (User.department_id == target.department_id) | (Role.name.in_(["admin", "general-manager"]))
+    all_candidates = candidates_q.order_by(User.name.asc()).all()
+    all_candidates.sort(
+        key=lambda u: (
+            0 if (target.department_id and u.department_id == target.department_id) else 1,
+            0 if (u.role and u.role.name == "agent") else 1,
+            (u.department.name if u.department else "zzz"),
+            u.name.lower(),
         )
+    )
     eligible_candidates = [
         {
             "id": u.id,
@@ -467,7 +472,7 @@ def get_removal_impact(db: Session, user_id: int) -> Dict:
             "team_id": u.team_id,
             "team_name": u.team.name if u.team else None,
         }
-        for u in candidates_q.order_by(User.name.asc()).all()
+        for u in all_candidates
     ]
 
     return {
