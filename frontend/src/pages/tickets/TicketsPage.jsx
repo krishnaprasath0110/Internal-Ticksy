@@ -399,13 +399,13 @@ const TicketsPage = () => {
 
   const scopeTabs = [
     ...(isGlobal || isInitial ? [{ key: 'initial_triage', label: 'Initial Triage Queue' }] : []),
-    ...((isGlobal || isDepartmentManager(user) || (isAgent(user) && user?.department_id))
+    ...((isGlobal || isInitial || isDepartmentManager(user) || (isAgent(user) && user?.department_id))
       ? [{ key: 'department_queue', label: 'Department Queue' }]
       : []),
     ...(isAgent(user) || isDepartmentManager(user) || isGlobal
       ? [{ key: 'assigned_to_me', label: 'Assigned to Me' }]
       : []),
-    { key: 'all', label: isGlobal ? 'All Organization Tickets' : 'All Accessible Tickets' },
+    { key: 'all', label: isGlobal || isInitial ? 'All Organization Tickets' : 'All Accessible Tickets' },
   ];
 
   const exportCsv = () => {

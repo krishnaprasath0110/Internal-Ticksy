@@ -173,24 +173,22 @@ const TicketView = () => {
   const isResolverRole = Boolean(
     user && !watcherUser && [ROLES.AGENT, ROLES.DEPARTMENT_MANAGER, ROLES.GENERAL_MANAGER, ROLES.ADMIN].includes(user.role?.name)
   );
-  const isStage1InitialForUser = Boolean(
-    !watcherUser && ticket?.routing_stage === 'initial_triage' && isInitialAgent(user)
-  );
+  const isInitialUser = Boolean(!watcherUser && isInitialAgent(user));
   const isDeptResolverOrAdmin = Boolean(
     !watcherUser &&
       !gmUser &&
       (adminUser ||
-        isStage1InitialForUser ||
+        isInitialUser ||
         (user?.role?.name &&
           ['agent', 'department-manager'].includes(user.role.name) &&
           ((user.department_id && ticket?.department_id === user.department_id) ||
             ticket?.assigned_to?.id === user.id)))
   );
-  const canReassignCrossDeptFlag = Boolean(!watcherUser && (canReassignCrossDept(user) || isStage1InitialForUser));
+  const canReassignCrossDeptFlag = Boolean(!watcherUser && (canReassignCrossDept(user) || isInitialUser));
   const canReassignTickets = Boolean(
     !watcherUser &&
       (canReassignCrossDept(user) ||
-        isStage1InitialForUser ||
+        isInitialUser ||
         (deptManagerUser && user?.department_id && ticket?.department_id === user.department_id))
   );
   const canUpdateStatus = isDeptResolverOrAdmin;

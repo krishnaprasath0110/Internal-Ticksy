@@ -643,18 +643,17 @@ def claim_ticket_for_agent(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Only Initial Support Group agents, GMs, or Admins can pick up Stage 1 intake tickets",
                 )
-        else:
-            if not is_global:
-                if not actor.department_id or ticket.department_id != actor.department_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="You can only self-assign unassigned tickets belonging to your department",
-                    )
-                if role_name == "agent" and actor.team_id and ticket.team_id and ticket.team_id != actor.team_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="This ticket belongs to a different course/program inside your department",
-                    )
+        elif not (is_global or is_initial):
+            if not actor.department_id or ticket.department_id != actor.department_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You can only self-assign unassigned tickets belonging to your department",
+                )
+            if role_name == "agent" and actor.team_id and ticket.team_id and ticket.team_id != actor.team_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This ticket belongs to a different course/program inside your department",
+                )
 
         ticket.assigned_to = actor.id
         if ticket.department_id is not None and ticket.routing_stage in ("department_queue", "initial_triage"):
@@ -886,7 +885,7 @@ def _apply_scope_filter(query, user: User, scope: Optional[str]):
             return query.filter(Ticket.routing_stage == "initial_triage")
         return query.filter(Ticket.id == -1)
     if scope == "department_queue":
-        if is_global:
+        if is_global or is_initial:
             return query.filter(Ticket.assigned_to.is_(None), Ticket.department_id.isnot(None))
         if user.department_id:
             q = query.filter(Ticket.department_id == user.department_id, Ticket.assigned_to.is_(None))
@@ -895,7 +894,7 @@ def _apply_scope_filter(query, user: User, scope: Optional[str]):
             return q
         return query.filter(Ticket.id == -1)
 
-    if is_global:
+    if is_global or is_initial:
         return query
 
     if role_name == "department-manager":
@@ -906,8 +905,6 @@ def _apply_scope_filter(query, user: User, scope: Optional[str]):
     conds = [Ticket.created_by == user.id, Ticket.assigned_to == user.id]
     if user.department_id:
         conds.append(Ticket.department_id == user.department_id)
-    if is_initial:
-        conds.append(Ticket.routing_stage == "initial_triage")
     return query.filter(or_(*conds))
 
 

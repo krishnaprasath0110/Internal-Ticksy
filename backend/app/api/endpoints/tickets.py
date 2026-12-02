@@ -42,14 +42,14 @@ router = APIRouter()
 
 
 def _ensure_ticket_access(ticket: Dict, current_user) -> None:
-    """Ensure caller has read visibility: Global Viewer, creator/assignee, Stage 1 Initial Group, or target department."""
+    """Ensure caller has read visibility: Global Viewer, creator/assignee, Initial Support Agent, or target department."""
     if is_global_viewer(current_user):
         return
     creator_id = ticket.get("created_by", {}).get("id") if isinstance(ticket.get("created_by"), dict) else None
     assignee_id = ticket.get("assigned_to", {}).get("id") if isinstance(ticket.get("assigned_to"), dict) else None
     if current_user.id in (creator_id, assignee_id):
         return
-    if ticket.get("routing_stage") == "initial_triage" and bool(getattr(current_user, "is_initial_agent", False)):
+    if bool(getattr(current_user, "is_initial_agent", False)):
         return
     role_name = getattr(getattr(current_user, "role", None), "name", "")
     if (
@@ -81,7 +81,7 @@ def _ensure_resolver_access(ticket: Dict, current_user) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only agents, department managers, or admins can modify this ticket",
         )
-    if ticket.get("routing_stage") == "initial_triage" and bool(getattr(current_user, "is_initial_agent", False)):
+    if bool(getattr(current_user, "is_initial_agent", False)):
         return
     assignee_id = ticket.get("assigned_to", {}).get("id") if isinstance(ticket.get("assigned_to"), dict) else None
     if current_user.id == assignee_id:
@@ -104,7 +104,7 @@ def _ensure_reassign_scope(
     Enterprise reassignment & escalation authorization:
     - Watcher: 403 always.
     - Admin & General Manager (`can_reassign_cross_dept`): unrestricted across departments & agents.
-    - Stage 1 Initial Group agent on a ticket in `initial_triage`: may escalate to ANY target department (+ optional matching agent).
+    - Initial Support Group agent (`is_initial_agent`): may assign/reassign across ANY target department (+ optional matching agent).
     - Department Manager: restricted strictly within their own `current_user.department_id`.
     - Regular Agent: 403 always (cannot assign/reassign tickets).
     """
@@ -113,11 +113,7 @@ def _ensure_reassign_scope(
     if can_reassign_cross_dept(current_user):
         return
 
-    is_stage1_initial = (
-        ticket.get("routing_stage") == "initial_triage"
-        and bool(getattr(current_user, "is_initial_agent", False))
-    )
-    if is_stage1_initial:
+    if bool(getattr(current_user, "is_initial_agent", False)):
         if assignee is not None and target_department_id is not None and assignee.department_id != target_department_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

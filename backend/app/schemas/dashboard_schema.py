@@ -59,6 +59,7 @@ class DashboardTicketCounts(BaseModel):
     total: int
     open: int
     in_progress: int
+    resolved: int = 0
     closed: int
     not_applicable: int
     delayed: int

@@ -40,6 +40,7 @@ import {
   Inbox,
   AccessTime,
   CheckCircle,
+  DoneAll,
   HourglassEmpty,
   Block,
   Refresh,
@@ -201,7 +202,7 @@ const DashboardPage = () => {
   const theme = useTheme();
   const isDarkMode = theme.palette.mode === 'dark';
   const [ticketCounts, setTicketCounts] = useState({
-    total: 0, open: 0, in_progress: 0, closed: 0,
+    total: 0, open: 0, in_progress: 0, resolved: 0, closed: 0,
     not_applicable: 0, delayed: 0, delayed_open: 0,
     delayed_in_progress: 0, delayed_closed: 0
   });
@@ -338,7 +339,7 @@ const DashboardPage = () => {
     try {
       const countsData = await dashboardService.getDashboardTicketCounts(filters);
       setTicketCounts(countsData || {
-        total: 0, open: 0, in_progress: 0, closed: 0,
+        total: 0, open: 0, in_progress: 0, resolved: 0, closed: 0,
         not_applicable: 0, delayed: 0, delayed_open: 0,
         delayed_in_progress: 0, delayed_closed: 0
       });
@@ -378,7 +379,7 @@ const DashboardPage = () => {
       const activeAgents = (agentsData || []).filter((agent) => agent.is_active !== false);
 
       setTicketCounts(countsData || {
-        total: 0, open: 0, in_progress: 0, closed: 0,
+        total: 0, open: 0, in_progress: 0, resolved: 0, closed: 0,
         not_applicable: 0, delayed: 0, delayed_open: 0,
         delayed_in_progress: 0, delayed_closed: 0
       });
@@ -516,7 +517,7 @@ const DashboardPage = () => {
       {/* Ticket Statistics - Only show for non-agents or when no agent is selected */}
       {/* {(user?.role?.name !== ROLES.AGENT || !agentDashboardData) && ( */}
       <Grid container spacing={3} sx={{ mb: 4 }}>
-        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+        <Grid item xs={12} sm={6} md={4} lg={2}>
           <Link to="/tickets?status=open,in-progress" style={{ textDecoration: 'none' }}>
             <TicketCard
               title="Total Active"
@@ -526,7 +527,7 @@ const DashboardPage = () => {
             />
           </Link>
         </Grid>
-        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+        <Grid item xs={12} sm={6} md={4} lg={2}>
           <Link to="/tickets?status=open" style={{ textDecoration: 'none' }}>
             <TicketCard
               title="Open Tickets"
@@ -536,7 +537,7 @@ const DashboardPage = () => {
             />
           </Link>
         </Grid>
-        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+        <Grid item xs={12} sm={6} md={4} lg={2}>
           <Link to="/tickets?status=in-progress" style={{ textDecoration: 'none' }}>
             <TicketCard
               title="In Progress"
@@ -546,7 +547,17 @@ const DashboardPage = () => {
             />
           </Link>
         </Grid>
-        <Grid item xs={12} sm={6} md={4} lg={2.4}>
+        <Grid item xs={12} sm={6} md={4} lg={2}>
+          <Link to="/tickets?status=resolved" style={{ textDecoration: 'none' }}>
+            <TicketCard
+              title="Resolved"
+              count={ticketCounts.resolved || 0}
+              color="#14b8a6"
+              icon={<DoneAll sx={{ color: '#14b8a6' }} />}
+            />
+          </Link>
+        </Grid>
+        <Grid item xs={12} sm={6} md={4} lg={2}>
           <Link to="/tickets?status=closed" style={{ textDecoration: 'none' }}>
             <TicketCard
               title="Closed"
@@ -557,7 +568,7 @@ const DashboardPage = () => {
           </Link>
         </Grid>
         {![ROLES.CANDIDATE, ROLES.EMPLOYEE].includes(user?.role?.name) && (
-          <Grid item xs={12} sm={6} md={4} lg={2.4}>
+          <Grid item xs={12} sm={6} md={4} lg={2}>
             <Zoom in={true} style={{ transitionDelay: '120ms' }}>
               <Card
                 sx={{

@@ -26,10 +26,11 @@ router = APIRouter()
 
 def _resolve_department_ids(db: Session, current_user: UserSchema) -> Optional[List[int]]:
     """
-    Global monitoring roles (Admin, General Manager, Watcher) see organization-wide metrics (None).
-    Department Managers and Agents are scoped to their own department_id.
+    Global monitoring roles (Admin, General Manager, Watcher) and Initial Support Agents
+    see organization-wide metrics (None).
+    Department Managers and regular Agents are scoped to their own department_id.
     """
-    if is_global_viewer(current_user):
+    if is_global_viewer(current_user) or bool(getattr(current_user, "is_initial_agent", False)):
         return None
 
     return [current_user.department_id] if getattr(current_user, "department_id", None) else []
@@ -58,7 +59,7 @@ def get_dashboard_ticket_counts(
     - Agent: assigned / department / initial triage queue.
     """
     pb = _program_batch_kwargs(program_id, batch_id)
-    if is_global_viewer(current_user):
+    if is_global_viewer(current_user) or bool(getattr(current_user, "is_initial_agent", False)):
         return dashboard_repository.get_dashboard_ticket_counts(db, **pb)
 
     if is_dept_manager(current_user):

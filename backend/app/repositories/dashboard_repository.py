@@ -57,13 +57,14 @@ def get_dashboard_ticket_counts(
         func.count(Ticket.id).label("total"),
         func.coalesce(func.sum(case((func.lower(Status.name) == "open", 1), else_=0)), 0).label("open"),
         func.coalesce(func.sum(case((func.lower(Status.name).in_(["in-progress", "in progress"]), 1), else_=0)), 0).label("in_progress"),
-        func.coalesce(func.sum(case((func.lower(Status.name).in_(["closed", "resolved"]), 1), else_=0)), 0).label("closed"),
+        func.coalesce(func.sum(case((func.lower(Status.name) == "resolved", 1), else_=0)), 0).label("resolved"),
+        func.coalesce(func.sum(case((func.lower(Status.name) == "closed", 1), else_=0)), 0).label("closed"),
         func.coalesce(func.sum(case((func.lower(Status.name) == "not-applicable", 1), else_=0)), 0).label("not_applicable"),
         func.coalesce(func.sum(case((Ticket.is_delayed == True, 1), else_=0)), 0).label("delayed"),
         func.coalesce(func.sum(case((and_(Ticket.is_delayed == True, func.lower(Status.name) == "open"), 1), else_=0)), 0).label("delayed_open"),
         func.coalesce(func.sum(case((and_(Ticket.is_delayed == True, func.lower(Status.name).in_(["in-progress", "in progress"])), 1), else_=0)), 0).label("delayed_in_progress"),
         func.coalesce(func.sum(case((and_(Ticket.is_delayed == True, func.lower(Status.name).in_(["closed", "resolved"])), 1), else_=0)), 0).label("delayed_closed"),
-    ).join(Status, Ticket.status_id == Status.id)
+    ).join(Status, Ticket.status_id == Status.id).filter(Ticket.is_archived == False)
 
     q = _apply_scope(q, department_ids=department_ids, agent_id=agent_id, user_id=user_id, db=db)
     row = q.one()
@@ -71,6 +72,7 @@ def get_dashboard_ticket_counts(
         "total": int(row.total or 0),
         "open": int(row.open or 0),
         "in_progress": int(row.in_progress or 0),
+        "resolved": int(row.resolved or 0),
         "closed": int(row.closed or 0),
         "not_applicable": int(row.not_applicable or 0),
         "delayed": int(row.delayed or 0),
