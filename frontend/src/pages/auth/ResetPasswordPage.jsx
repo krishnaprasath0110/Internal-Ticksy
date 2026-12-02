@@ -44,8 +44,8 @@ const ResetPasswordPage = () => {
       return;
     }
 
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters long');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters long');
       return;
     }
 
@@ -59,7 +59,13 @@ const ResetPasswordPage = () => {
         navigate('/login');
       }, 3000);
     } catch (err) {
-      setError(err.response?.data?.detail || 'An error occurred. Please try again.');
+      const detail = err.response?.data?.detail;
+      const message = Array.isArray(detail)
+        ? detail.map((d) => d?.msg || 'Invalid input').join(', ')
+        : typeof detail === 'string'
+          ? detail
+          : 'An error occurred. Please try again.';
+      setError(message);
     } finally {
       setLoading(false);
     }

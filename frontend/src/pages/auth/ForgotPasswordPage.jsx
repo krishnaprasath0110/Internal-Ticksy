@@ -19,7 +19,13 @@ const ForgotPasswordPage = () => {
       await authService.requestPasswordReset(email);
       setSuccess(true);
     } catch (err) {
-      setError(err.response?.data?.detail || 'An error occurred. Please try again.');
+      const detail = err.response?.data?.detail;
+      const message = Array.isArray(detail)
+        ? detail.map((d) => d?.msg || 'Invalid input').join(', ')
+        : typeof detail === 'string'
+          ? detail
+          : 'An error occurred. Please try again.';
+      setError(message);
     } finally {
       setLoading(false);
     }
