@@ -195,11 +195,14 @@ def update_user(user_id: int, user: UserUpdate, db: Session) -> User:
         )
 
 def get_user_by_email(db: Session, email: str) -> Optional[User]:
-    """Get a user by email with role, department, and team loaded."""
+    """Get a user by email (case-insensitive) with role, department, and team loaded."""
+    norm = (email or "").strip().lower()
+    if not norm:
+        return None
     return (
         db.query(User)
         .options(joinedload(User.role), joinedload(User.department), joinedload(User.team))
-        .filter(User.email == email)
+        .filter(func.lower(User.email) == norm)
         .first()
     )
 

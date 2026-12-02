@@ -302,7 +302,18 @@ const AdminSettingsPage = () => {
               <input
                 type="checkbox"
                 checked={form.notify_initial_agents_email}
-                onChange={(e) => setForm((p) => ({ ...p, notify_initial_agents_email: e.target.checked }))}
+                onChange={async (e) => {
+                  const nextVal = e.target.checked;
+                  const nextForm = { ...form, notify_initial_agents_email: nextVal };
+                  setForm(nextForm);
+                  try {
+                    await updateSystemSettings(nextForm);
+                    toast.success(`Initial Support Group email notifications ${nextVal ? 'enabled' : 'disabled'}`);
+                  } catch (err) {
+                    setForm((p) => ({ ...p, notify_initial_agents_email: !nextVal }));
+                    toast.error(err?.response?.data?.detail || 'Failed to update setting');
+                  }
+                }}
                 className="h-5 w-5 text-indigo-600 rounded border-gray-300"
               />
               <span className="text-sm font-semibold text-gray-800">

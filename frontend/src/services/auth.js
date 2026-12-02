@@ -217,19 +217,19 @@ export const authService = {
 };
 
 async function requestPasswordReset(email) {
-  const response = await api.post(`${API_URL}/auth/password-reset/request`, { 
+  const response = await api.post('/auth/password-reset/request', { 
     email_address: email 
   });
   return response.data;
 }
 
 async function verifyResetToken(token) {
-  const response = await api.post(`${API_URL}/auth/password-reset/verify`, { token: token });
+  const response = await api.post('/auth/password-reset/verify', { token: token });
   return response.data;
 }
 
 async function completePasswordReset(token, newPassword) {
-  const response = await api.post(`${API_URL}/auth/password-reset/complete`, {
+  const response = await api.post('/auth/password-reset/complete', {
     token,
     new_password: newPassword
   });
