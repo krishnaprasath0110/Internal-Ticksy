@@ -7,6 +7,7 @@ import { createThread, getThreadsByTicket } from '../../services/thread';
 import { MenuItem, Select, FormControl, InputLabel } from '@mui/material';
 import { getStatus } from '../../services/status';
 import { toast } from 'react-toastify';
+import api from '../../services/api';
 import { getCategories } from '../../services/category';
 import { getDepartments } from '../../services/department';
 import { getTeams } from '../../services/team';
@@ -39,6 +40,22 @@ const AttachmentList = ({ attachments, isDark }) => {
 
   const urls = normalizeAttachments(attachments);
   if (!urls.length) return null;
+
+  const handleOpenAttachment = async (e, url) => {
+    if (url.includes('/tickets/') && url.includes('/attachments/')) {
+      e.preventDefault();
+      try {
+        const idx = url.indexOf('/tickets/');
+        const relPath = url.slice(idx);
+        const res = await api.get(relPath, { responseType: 'blob' });
+        const blobUrl = window.URL.createObjectURL(res.data);
+        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60000);
+      } catch (err) {
+        toast.error(err.response?.data?.detail || 'Failed to download attachment');
+      }
+    }
+  };
   
   return (
     <div className="mt-2">
@@ -48,6 +65,7 @@ const AttachmentList = ({ attachments, isDark }) => {
           <a
             key={`${url}-${index}`}
             href={url}
+            onClick={(e) => handleOpenAttachment(e, url)}
             target="_blank"
             rel="noopener noreferrer"
             className={`inline-flex items-center px-3 py-1 rounded-full text-sm ${

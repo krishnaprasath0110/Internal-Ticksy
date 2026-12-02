@@ -15,6 +15,7 @@ class SystemSettingsBase(BaseModel):
     auto_escalate_priority: bool = True
     auto_archive_enabled: bool = False
     auto_archive_after_hours: int = Field(default=168, ge=1, le=8760)
+    notify_initial_agents_email: bool = False
 
     @model_validator(mode="after")
     def validate_thresholds(self):

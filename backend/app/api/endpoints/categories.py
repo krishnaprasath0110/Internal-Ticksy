@@ -33,10 +33,11 @@ def create_category(
 @router.get("/", response_model=List[CategoryResponse])
 def get_categories(
     department_id: Optional[int] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Get all categories.
+    Get all categories (authenticated).
     Optionally filter by department_id.
     """
     return category_repository.get_categories(db, department_id)
@@ -44,9 +45,10 @@ def get_categories(
 @router.get("/{category_id}", response_model=CategoryResponse)
 def get_category(
     category_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """Get a category by ID."""
+    """Get a category by ID (authenticated)."""
     db_category = category_repository.get_category(db, category_id)
     if db_category is None:
         raise HTTPException(

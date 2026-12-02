@@ -107,15 +107,27 @@ def _format_user_basic(user: Optional[User]) -> Optional[Dict]:
     }
 
 
-def format_ticket(ticket: Ticket, db: Session = None) -> Dict:
+def format_ticket(ticket: Ticket, db: Session = None, _resolver_cache: Optional[Dict] = None) -> Dict:
     """Format a Ticket ORM object into the dictionary expected by TicketResponse."""
     dept_resolvers = []
     if db and ticket.department_id:
-        resolvers = get_department_resolvers(db, ticket.department_id, team_id=ticket.team_id)
-        dept_resolvers = [_format_user_basic(u) for u in resolvers]
+        cache_key = ("dept", ticket.department_id, ticket.team_id)
+        if _resolver_cache is not None and cache_key in _resolver_cache:
+            dept_resolvers = _resolver_cache[cache_key]
+        else:
+            resolvers = get_department_resolvers(db, ticket.department_id, team_id=ticket.team_id)
+            dept_resolvers = [_format_user_basic(u) for u in resolvers]
+            if _resolver_cache is not None:
+                _resolver_cache[cache_key] = dept_resolvers
     elif db and ticket.category_id:
-        resolvers = get_category_agents(db, ticket.category_id, team_id=ticket.team_id)
-        dept_resolvers = [_format_user_basic(u) for u in resolvers]
+        cache_key = ("cat", ticket.category_id, ticket.team_id)
+        if _resolver_cache is not None and cache_key in _resolver_cache:
+            dept_resolvers = _resolver_cache[cache_key]
+        else:
+            resolvers = get_category_agents(db, ticket.category_id, team_id=ticket.team_id)
+            dept_resolvers = [_format_user_basic(u) for u in resolvers]
+            if _resolver_cache is not None:
+                _resolver_cache[cache_key] = dept_resolvers
 
     return {
         "id": ticket.id,
@@ -161,6 +173,12 @@ def format_ticket(ticket: Ticket, db: Session = None) -> Dict:
         "is_archived": bool(getattr(ticket, "is_archived", False)),
         "priority": ticket.priority or "medium",
     }
+
+
+def format_tickets_batch(tickets: List[Ticket], db: Session = None) -> List[Dict]:
+    """Format a batch of tickets sharing a per-call resolver cache to avoid N+1 queries."""
+    resolver_cache: Dict = {}
+    return [format_ticket(t, db, _resolver_cache=resolver_cache) for t in tickets]
 
 
 def _base_ticket_query(db: Session):
@@ -300,7 +318,7 @@ def get_assigned_tickets(agent_id: int, db: Session) -> List[Dict]:
         .order_by(Ticket.created_at.desc())
         .all()
     )
-    return [format_ticket(t, db) for t in tickets]
+    return format_tickets_batch(tickets, db)
 
 
 def update_ticket_status(ticket_id: int, status_id: int, db: Session) -> Optional[Ticket]:
@@ -599,40 +617,45 @@ def claim_ticket_for_agent(
     actor: User,
     db: Session,
 ) -> Dict:
-    """Allow an eligible agent/manager to self-assign an unassigned ticket from their queue (never steals or assigns to others)."""
-    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    if not ticket:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-
-    if ticket.assigned_to is not None:
-        if ticket.assigned_to == actor.id:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket is already assigned to you")
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ticket is already assigned to another agent")
-
-    role_name = actor.role.name.lower() if getattr(actor, "role", None) and getattr(actor.role, "name", None) else ""
-    is_global = role_name in ("admin", "general-manager")
-    is_initial = bool(getattr(actor, "is_initial_agent", False))
-
-    if ticket.routing_stage == "initial_triage":
-        if not (is_global or is_initial):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only Initial Support Group agents, GMs, or Admins can pick up Stage 1 intake tickets",
-            )
-    else:
-        if not is_global:
-            if not actor.department_id or ticket.department_id != actor.department_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="You can only self-assign unassigned tickets belonging to your department",
-                )
-            if role_name == "agent" and actor.team_id and ticket.team_id and ticket.team_id != actor.team_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="This ticket belongs to a different course/program inside your department",
-                )
-
+    """Allow an eligible agent/manager to self-assign an unassigned ticket atomically with row-level lock."""
     with transactional(db):
+        ticket = (
+            db.query(Ticket)
+            .filter(Ticket.id == ticket_id)
+            .with_for_update()
+            .first()
+        )
+        if not ticket:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+        if ticket.assigned_to is not None:
+            if ticket.assigned_to == actor.id:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket is already assigned to you")
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ticket is already assigned to another agent")
+
+        role_name = actor.role.name.lower() if getattr(actor, "role", None) and getattr(actor, "role", None) and getattr(actor.role, "name", None) else ""
+        is_global = role_name in ("admin", "general-manager")
+        is_initial = bool(getattr(actor, "is_initial_agent", False))
+
+        if ticket.routing_stage == "initial_triage":
+            if not (is_global or is_initial):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only Initial Support Group agents, GMs, or Admins can pick up Stage 1 intake tickets",
+                )
+        else:
+            if not is_global:
+                if not actor.department_id or ticket.department_id != actor.department_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You can only self-assign unassigned tickets belonging to your department",
+                    )
+                if role_name == "agent" and actor.team_id and ticket.team_id and ticket.team_id != actor.team_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="This ticket belongs to a different course/program inside your department",
+                    )
+
         ticket.assigned_to = actor.id
         if ticket.department_id is not None and ticket.routing_stage in ("department_queue", "initial_triage"):
             ticket.routing_stage = "departmental"
@@ -920,7 +943,7 @@ def get_filtered_tickets(
         ageing=ageing,
     )
     tickets = query.order_by(Ticket.created_at.desc()).offset(skip).limit(limit).all()
-    return [format_ticket(t, db) for t in tickets]
+    return format_tickets_batch(tickets, db)
 
 
 def get_filtered_tickets_paginated(
@@ -972,7 +995,7 @@ def get_filtered_tickets_paginated(
     total_pages = max(1, math.ceil(total / page_size)) if page_size > 0 else 1
 
     return {
-        "tickets": [format_ticket(t, db) for t in tickets],
+        "tickets": format_tickets_batch(tickets, db),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -1014,7 +1037,7 @@ def get_tickets_by_agent_categories(
         ageing=ageing,
     )
     tickets = query.order_by(Ticket.created_at.desc()).offset(skip).limit(limit).all()
-    return [format_ticket(t, db) for t in tickets]
+    return format_tickets_batch(tickets, db)
 
 
 def get_tickets_by_agent_categories_paginated(
@@ -1069,7 +1092,7 @@ def get_tickets_by_agent_categories_paginated(
     total_pages = max(1, math.ceil(total / page_size)) if page_size > 0 else 1
 
     return {
-        "tickets": [format_ticket(t, db) for t in tickets],
+        "tickets": format_tickets_batch(tickets, db),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -1100,7 +1123,7 @@ def get_tickets_by_user(
         ageing=ageing,
     )
     tickets = query.order_by(Ticket.created_at.desc()).offset(skip).limit(limit).all()
-    return [format_ticket(t, db) for t in tickets]
+    return format_tickets_batch(tickets, db)
 
 
 def get_tickets_by_user_paginated(
@@ -1134,7 +1157,7 @@ def get_tickets_by_user_paginated(
     total_pages = max(1, math.ceil(total / page_size)) if page_size > 0 else 1
 
     return {
-        "tickets": [format_ticket(t, db) for t in tickets],
+        "tickets": format_tickets_batch(tickets, db),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -1151,7 +1174,7 @@ def get_tickets_by_department(department_id: int, db: Session, skip: int = 0, li
         .limit(limit)
         .all()
     )
-    return [format_ticket(t, db) for t in tickets]
+    return format_tickets_batch(tickets, db)
 
 
 def get_tickets_by_category(category_id: int, db: Session, skip: int = 0, limit: int = 100) -> List[Dict]:
@@ -1163,7 +1186,7 @@ def get_tickets_by_category(category_id: int, db: Session, skip: int = 0, limit:
         .limit(limit)
         .all()
     )
-    return [format_ticket(t, db) for t in tickets]
+    return format_tickets_batch(tickets, db)
 
 
 def get_tickets_by_agent(agent_id: int, db: Session, skip: int = 0, limit: int = 100) -> List[Dict]:
@@ -1175,7 +1198,7 @@ def get_tickets_by_agent(agent_id: int, db: Session, skip: int = 0, limit: int =
         .limit(limit)
         .all()
     )
-    return [format_ticket(t, db) for t in tickets]
+    return format_tickets_batch(tickets, db)
 
 
 def get_agent_ticket_dashboard(agent_id: int, db: Session, skip: int = 0, limit: int = 3000, **kwargs) -> Dict:

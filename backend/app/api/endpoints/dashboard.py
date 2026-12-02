@@ -77,7 +77,7 @@ def get_dashboard_ticket_counts(
 
 
 @router.get("/overview", response_model=DashboardOverviewResponse)
-async def get_dashboard_overview(
+def get_dashboard_overview(
     db: Session = Depends(get_db),
     current_user: UserSchema = Depends(get_current_user)
 ):
@@ -86,15 +86,15 @@ async def get_dashboard_overview(
         raise HTTPException(status_code=403, detail="Only Admin, General Manager, or Watcher can access organization-wide dashboard data")
     
     return {
-        "metrics": await dashboard_repository.get_ticket_metrics(db),
-        "departments": await dashboard_repository.get_department_metrics(db),
-        "categories": await dashboard_repository.get_category_metrics(db),
-        "agents": await dashboard_repository.get_agent_metrics(db),
-        "resolution_time": await dashboard_repository.get_resolution_time_metrics(db)
+        "metrics": dashboard_repository.get_ticket_metrics(db),
+        "departments": dashboard_repository.get_department_metrics(db),
+        "categories": dashboard_repository.get_category_metrics(db),
+        "agents": dashboard_repository.get_agent_metrics(db),
+        "resolution_time": dashboard_repository.get_resolution_time_metrics(db)
     }
 
 @router.get("/departments", response_model=List[DepartmentMetrics])
-async def get_department_metrics(
+def get_department_metrics(
     db: Session = Depends(get_db),
     current_user: UserSchema = Depends(get_current_user)
 ):
@@ -102,10 +102,10 @@ async def get_department_metrics(
     if not is_global_viewer(current_user):
         raise HTTPException(status_code=403, detail="Only Admin, General Manager, or Watcher can access department metrics")
     
-    return await dashboard_repository.get_department_metrics(db)
+    return dashboard_repository.get_department_metrics(db)
 
 @router.get("/categories", response_model=List[CategoryMetrics])
-async def get_category_metrics(
+def get_category_metrics(
     db: Session = Depends(get_db),
     current_user: UserSchema = Depends(get_current_user)
 ):
@@ -113,24 +113,24 @@ async def get_category_metrics(
     if not is_global_viewer(current_user):
         raise HTTPException(status_code=403, detail="Only Admin, General Manager, or Watcher can access category metrics")
     
-    return await dashboard_repository.get_category_metrics(db)
+    return dashboard_repository.get_category_metrics(db)
 
 @router.get("/agents", response_model=List[AgentMetrics])
-async def get_agent_metrics(
+def get_agent_metrics(
     db: Session = Depends(get_db),
     current_user: UserSchema = Depends(get_current_user)
 ):
     """Get ticket metrics grouped by agent (Admin, General Manager, Watcher; dept-scoped for Dept Manager)."""
     if is_global_viewer(current_user):
-        return await dashboard_repository.get_agent_metrics(db)
+        return dashboard_repository.get_agent_metrics(db)
     if is_dept_manager(current_user):
-        return await dashboard_repository.get_agent_metrics(
+        return dashboard_repository.get_agent_metrics(
             db, department_id=getattr(current_user, "department_id", None)
         )
     raise HTTPException(status_code=403, detail="Not authorized to access agent workload metrics")
 
 @router.get("/resolution-time", response_model=ResolutionTimeMetrics)
-async def get_resolution_time_metrics(
+def get_resolution_time_metrics(
     start_date: Optional[str] = Query(None, description="Start date in YYYY-MM-DD format"),
     end_date: Optional[str] = Query(None, description="End date in YYYY-MM-DD format"),
     program_id: Optional[int] = Query(None, description="Filter by ticket creator's program"),
@@ -161,12 +161,12 @@ async def get_resolution_time_metrics(
     
     department_ids = _resolve_department_ids(db, current_user)
     pb = _program_batch_kwargs(program_id, batch_id)
-    return await dashboard_repository.get_resolution_time_metrics(
+    return dashboard_repository.get_resolution_time_metrics(
         db, start_dt, end_dt, department_ids=department_ids, **pb
     )
 
 @router.get("/resolution-time/agents")
-async def get_agent_resolution_time_metrics(
+def get_agent_resolution_time_metrics(
     start_date: Optional[str] = Query(None, description="Start date in YYYY-MM-DD format"),
     end_date: Optional[str] = Query(None, description="End date in YYYY-MM-DD format"),
     program_id: Optional[int] = Query(None, description="Filter by ticket creator's program"),
@@ -197,12 +197,12 @@ async def get_agent_resolution_time_metrics(
     
     department_ids = _resolve_department_ids(db, current_user)
     pb = _program_batch_kwargs(program_id, batch_id)
-    return await dashboard_repository.get_agent_resolution_time_metrics(
+    return dashboard_repository.get_agent_resolution_time_metrics(
         db, start_dt, end_dt, department_ids=department_ids, **pb
     )
 
 @router.get("/open-ticket-ageing", response_model=OpenTicketAgeingMetrics)
-async def get_open_ticket_ageing_metrics(
+def get_open_ticket_ageing_metrics(
     start_date: Optional[str] = Query(None, description="Start date in YYYY-MM-DD format"),
     end_date: Optional[str] = Query(None, description="End date in YYYY-MM-DD format"),
     program_id: Optional[int] = Query(None, description="Filter by ticket creator's program"),
@@ -233,12 +233,12 @@ async def get_open_ticket_ageing_metrics(
     
     department_ids = _resolve_department_ids(db, current_user)
     pb = _program_batch_kwargs(program_id, batch_id)
-    return await dashboard_repository.get_open_ticket_ageing_metrics(
+    return dashboard_repository.get_open_ticket_ageing_metrics(
         db, start_dt, end_dt, department_ids=department_ids, **pb
     )
 
 @router.get("/open-ticket-ageing/agents")
-async def get_agent_open_ticket_ageing_metrics(
+def get_agent_open_ticket_ageing_metrics(
     start_date: Optional[str] = Query(None, description="Start date in YYYY-MM-DD format"),
     end_date: Optional[str] = Query(None, description="End date in YYYY-MM-DD format"),
     program_id: Optional[int] = Query(None, description="Filter by ticket creator's program"),
@@ -269,7 +269,7 @@ async def get_agent_open_ticket_ageing_metrics(
     
     department_ids = _resolve_department_ids(db, current_user)
     pb = _program_batch_kwargs(program_id, batch_id)
-    return await dashboard_repository.get_agent_open_ticket_ageing_metrics(
+    return dashboard_repository.get_agent_open_ticket_ageing_metrics(
         db, start_dt, end_dt, department_ids=department_ids, **pb
     )
 
@@ -357,7 +357,7 @@ def get_agent_priority_metrics(
 
 
 @router.get("/closure-sla", response_model=ClosureSlaMetrics)
-async def get_closure_sla_metrics(
+def get_closure_sla_metrics(
     program_id: Optional[int] = Query(None, description="Filter by ticket creator's program"),
     batch_id: Optional[int] = Query(None, description="Filter by ticket creator's batch"),
     db: Session = Depends(get_db),
@@ -376,6 +376,6 @@ async def get_closure_sla_metrics(
 
     department_ids = _resolve_department_ids(db, current_user)
     pb = _program_batch_kwargs(program_id, batch_id)
-    return await dashboard_repository.get_closure_sla_metrics(
+    return dashboard_repository.get_closure_sla_metrics(
         db, department_ids=department_ids, **pb
     )

@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_HOST: str = "smtp.sendgrid.net"
     SMTP_USER: str = "apikey"
-    SENDGRID_API_KEY: str = Field(default=SENDGRID_API_KEY, validation_alias="SENDGRID_API_KEY")
+    SENDGRID_API_KEY: str = ""
     EMAILS_FROM_EMAIL: str = "tech@futurense.com"
     EMAILS_FROM_NAME: str = "Futurense Technologies"
 
@@ -32,7 +32,13 @@ class Settings(BaseSettings):
     IMAP_HOST: str = "imap.gmail.com"
     IMAP_PORT: int = 993
     IMAP_USER: str = SMTP_USER
-    IMAP_PASSWORD: str = Field(default=SENDGRID_API_KEY, validation_alias="IMAP_PASSWORD")
+    IMAP_PASSWORD: str = ""
+
+    # Microsoft Graph API Settings (Optional - for Microsoft 365 / Outlook)
+    AZURE_TENANT_ID: str = ""
+    AZURE_CLIENT_ID: str = ""
+    AZURE_CLIENT_SECRET: str = ""
+    GRAPH_MAILBOX_EMAIL: str = ""
     
     # FAQ Excel Path
     FAQ_EXCEL_PATH: str = os.path.abspath(os.path.join(

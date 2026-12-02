@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import Dict
 
-from app.core.auth import get_current_user, require_admin
+from app.core.auth import get_current_user, require_admin, is_admin
 from app.core.config import settings as app_config
 from app.db.models.user import User
 from app.db.session import get_db
@@ -12,7 +12,7 @@ from app.schemas.settings_schema import SystemSettingsResponse, SystemSettingsUp
 router = APIRouter()
 
 
-def _serialize_settings(row) -> SystemSettingsResponse:
+def _serialize_settings(row, include_mail_meta: bool = False) -> SystemSettingsResponse:
     email_ok = bool(app_config.SENDGRID_API_KEY and not app_config.SENDGRID_API_KEY.startswith("mock_"))
     return SystemSettingsResponse(
         id=row.id,
@@ -25,10 +25,11 @@ def _serialize_settings(row) -> SystemSettingsResponse:
         auto_escalate_priority=bool(row.auto_escalate_priority),
         auto_archive_enabled=bool(row.auto_archive_enabled),
         auto_archive_after_hours=row.auto_archive_after_hours,
+        notify_initial_agents_email=bool(getattr(row, "notify_initial_agents_email", False)),
         updated_at=row.updated_at,
-        email_configured=email_ok,
-        smtp_host=app_config.SMTP_HOST,
-        emails_from_email=app_config.EMAILS_FROM_EMAIL,
+        email_configured=email_ok if include_mail_meta else False,
+        smtp_host=app_config.SMTP_HOST if include_mail_meta else None,
+        emails_from_email=app_config.EMAILS_FROM_EMAIL if include_mail_meta else None,
     )
 
 
@@ -39,7 +40,7 @@ def get_system_settings(
 ):
     """Return active SLA/FRT thresholds & archive settings (readable by all signed-in users)."""
     row = settings_repository.get_settings(db)
-    return _serialize_settings(row)
+    return _serialize_settings(row, include_mail_meta=is_admin(current_user))
 
 
 @router.put("/", response_model=SystemSettingsResponse)
@@ -50,7 +51,7 @@ def update_system_settings(
 ):
     """Update SLA/FRT thresholds, priority auto-escalation, and archive policy (Admin only)."""
     row = settings_repository.update_settings(db, payload)
-    return _serialize_settings(row)
+    return _serialize_settings(row, include_mail_meta=True)
 
 
 @router.post("/run-maintenance", response_model=Dict)

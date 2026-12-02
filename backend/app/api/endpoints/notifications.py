@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from typing import List, Dict
 
@@ -13,7 +13,7 @@ router = APIRouter()
 @router.get("/", response_model=List[Dict])
 def get_my_notifications(
     unread_only: bool = False,
-    limit: int = 30,
+    limit: int = Query(30, ge=1, le=100),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from typing import List, Optional, Dict
 
 from app.db.session import get_db
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, is_global_viewer
 from app.db.models.user import User
 from app.db.models.canned_response import CannedResponse
 
@@ -24,14 +24,23 @@ def list_canned_responses(
     current_user: User = Depends(get_current_user)
 ):
     query = db.query(CannedResponse)
-    if department_id:
-        query = query.filter(
-            (CannedResponse.department_id == department_id) | (CannedResponse.department_id.is_(None))
-        )
-    elif current_user.role.name != "admin" and current_user.department_id:
-        query = query.filter(
-            (CannedResponse.department_id == current_user.department_id) | (CannedResponse.department_id.is_(None))
-        )
+    if is_global_viewer(current_user):
+        if department_id:
+            query = query.filter(
+                (CannedResponse.department_id == department_id) | (CannedResponse.department_id.is_(None))
+            )
+    else:
+        if department_id and current_user.department_id and department_id != current_user.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to view canned responses for another department",
+            )
+        if current_user.department_id:
+            query = query.filter(
+                (CannedResponse.department_id == current_user.department_id) | (CannedResponse.department_id.is_(None))
+            )
+        else:
+            query = query.filter(CannedResponse.department_id.is_(None))
     rows = query.order_by(CannedResponse.title.asc()).all()
     return [
         {

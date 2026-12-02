@@ -56,10 +56,9 @@ def create_email_login_token(email: str, ticket_id: int = None, expires_delta: t
     return encoded_jwt
 
 def create_password_reset_token(email: str) -> str:
-    """Create a password reset token that expires in 1 hour"""
-    expire = datetime.utcnow() + timedelta(hours=1)
-    # Add a random component to prevent token reuse
-    random_component = secrets.token_urlsafe(8)
+    """Create a single-use password reset token that expires in 1 hour."""
+    expire = datetime.now(timezone.utc) + timedelta(hours=1)
+    random_component = secrets.token_urlsafe(16)
     to_encode = {
         "exp": expire,
         "email": email,
@@ -68,10 +67,10 @@ def create_password_reset_token(email: str) -> str:
     }
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
-def verify_password_reset_token(token: str) -> str:
+def verify_password_reset_token(token: str, return_claims: bool = False):
     """
-    Verify the password reset token and return the email if valid
-    Raises JWTError if token is invalid or expired
+    Verify the password reset token and return the email (or full claims if return_claims=True).
+    Raises JWTError if token is invalid or expired.
     """
     payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
     if payload.get("sub") != "password_reset":
@@ -79,4 +78,4 @@ def verify_password_reset_token(token: str) -> str:
     email: str = payload.get("email")
     if email is None:
         raise jwt.JWTError("Email not found in token")
-    return email
+    return payload if return_claims else email

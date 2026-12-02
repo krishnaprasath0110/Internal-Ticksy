@@ -55,9 +55,9 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)], db: Se
         raise credentials_exception
         
     user = user_repository.get_user_by_email(email=token_data.email, db=db)
-    if user is None:
+    if user is None or not user.is_active:
         raise credentials_exception
-        
+
     return user
 
 async def get_current_active_user(current_user = Depends(get_current_user)):

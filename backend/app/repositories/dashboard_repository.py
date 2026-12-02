@@ -80,7 +80,7 @@ def get_dashboard_ticket_counts(
     }
 
 
-async def get_ticket_metrics(db: Session) -> Dict:
+def get_ticket_metrics(db: Session) -> Dict:
     counts = get_dashboard_ticket_counts(db)
     return {
         "total": counts["total"],
@@ -90,7 +90,7 @@ async def get_ticket_metrics(db: Session) -> Dict:
     }
 
 
-async def get_department_metrics(db: Session) -> List[Dict]:
+def get_department_metrics(db: Session) -> List[Dict]:
     rows = (
         db.query(
             Department.id.label("department_id"),
@@ -119,7 +119,7 @@ async def get_department_metrics(db: Session) -> List[Dict]:
     ]
 
 
-async def get_category_metrics(db: Session) -> List[Dict]:
+def get_category_metrics(db: Session) -> List[Dict]:
     rows = (
         db.query(
             Category.id.label("category_id"),
@@ -151,7 +151,7 @@ async def get_category_metrics(db: Session) -> List[Dict]:
     ]
 
 
-async def get_agent_metrics(db: Session, department_id: Optional[int] = None) -> List[Dict]:
+def get_agent_metrics(db: Session, department_id: Optional[int] = None) -> List[Dict]:
     q = (
         db.query(
             User.id.label("agent_id"),
@@ -188,134 +188,112 @@ async def get_agent_metrics(db: Session, department_id: Optional[int] = None) ->
     ]
 
 
-async def get_resolution_time_metrics(
+def get_resolution_time_metrics(
     db: Session,
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
     department_ids: Optional[List[int]] = None,
     **kwargs,
 ) -> Dict:
-    q = db.query(Ticket).filter(Ticket.closed_at.isnot(None))
+    hours_expr = func.greatest(0.0, func.extract("epoch", Ticket.closed_at - Ticket.created_at) / 3600.0)
+    q = db.query(
+        func.count(Ticket.id).label("total_closed"),
+        func.coalesce(func.sum(case((hours_expr <= 8, 1), else_=0)), 0).label("w8"),
+        func.coalesce(func.sum(case((and_(hours_expr > 8, hours_expr <= 24), 1), else_=0)), 0).label("w24"),
+        func.coalesce(func.sum(case((and_(hours_expr > 24, hours_expr <= 48), 1), else_=0)), 0).label("w48"),
+        func.coalesce(func.sum(case((hours_expr > 48, 1), else_=0)), 0).label("b48"),
+        func.coalesce(func.avg(hours_expr), 0.0).label("avg_hours"),
+    ).filter(Ticket.closed_at.isnot(None))
     q = _apply_scope(q, department_ids=department_ids, start_dt=start_dt, end_dt=end_dt, db=db)
-    closed_tickets = q.all()
-
-    w8 = w24 = w48 = b48 = 0
-    total_hours = 0.0
-    for t in closed_tickets:
-        hours = max(0.0, (t.closed_at - t.created_at).total_seconds() / 3600.0)
-        total_hours += hours
-        if hours <= 8:
-            w8 += 1
-        elif hours <= 24:
-            w24 += 1
-        elif hours <= 48:
-            w48 += 1
-        else:
-            b48 += 1
-
-    total_closed = len(closed_tickets)
+    row = q.one()
+    total_closed = int(row.total_closed or 0)
     return {
-        "within_8_hours": w8,
-        "within_24_hours": w24,
-        "within_48_hours": w48,
-        "beyond_48_hours": b48,
+        "within_8_hours": int(row.w8 or 0),
+        "within_24_hours": int(row.w24 or 0),
+        "within_48_hours": int(row.w48 or 0),
+        "beyond_48_hours": int(row.b48 or 0),
         "total_closed": total_closed,
-        "average_resolution_hours": round(total_hours / total_closed, 2) if total_closed else 0.0,
+        "average_resolution_hours": round(float(row.avg_hours or 0.0), 2) if total_closed else 0.0,
     }
 
 
-async def get_agent_resolution_time_metrics(
+def get_agent_resolution_time_metrics(
     db: Session,
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
     department_ids: Optional[List[int]] = None,
     **kwargs,
 ) -> List[Dict]:
-    q = db.query(Ticket).filter(Ticket.closed_at.isnot(None), Ticket.assigned_to.isnot(None))
+    hours_expr = func.greatest(0.0, func.extract("epoch", Ticket.closed_at - Ticket.created_at) / 3600.0)
+    q = (
+        db.query(
+            User.id.label("agent_id"),
+            User.name.label("agent_name"),
+            func.count(Ticket.id).label("total_closed"),
+            func.coalesce(func.sum(case((hours_expr <= 8, 1), else_=0)), 0).label("w8"),
+            func.coalesce(func.sum(case((and_(hours_expr > 8, hours_expr <= 24), 1), else_=0)), 0).label("w24"),
+            func.coalesce(func.sum(case((and_(hours_expr > 24, hours_expr <= 48), 1), else_=0)), 0).label("w48"),
+            func.coalesce(func.sum(case((hours_expr > 48, 1), else_=0)), 0).label("b48"),
+            func.coalesce(func.avg(hours_expr), 0.0).label("avg_hours"),
+        )
+        .join(User, Ticket.assigned_to == User.id)
+        .filter(Ticket.closed_at.isnot(None), Ticket.assigned_to.isnot(None))
+    )
     q = _apply_scope(q, department_ids=department_ids, start_dt=start_dt, end_dt=end_dt, db=db)
-    tickets = q.all()
-
-    by_agent: Dict[int, Dict] = {}
-    for t in tickets:
-        aid = t.assigned_to
-        if aid not in by_agent:
-            u = db.query(User).filter(User.id == aid).first()
-            by_agent[aid] = {
-                "agent_id": aid,
-                "agent_name": u.name if u else f"User {aid}",
-                "within_8_hours": 0,
-                "within_24_hours": 0,
-                "within_48_hours": 0,
-                "beyond_48_hours": 0,
-                "total_closed": 0,
-                "_hours": 0.0,
-            }
-        hours = max(0.0, (t.closed_at - t.created_at).total_seconds() / 3600.0)
-        entry = by_agent[aid]
-        entry["total_closed"] += 1
-        entry["_hours"] += hours
-        if hours <= 8:
-            entry["within_8_hours"] += 1
-        elif hours <= 24:
-            entry["within_24_hours"] += 1
-        elif hours <= 48:
-            entry["within_48_hours"] += 1
-        else:
-            entry["beyond_48_hours"] += 1
-
-    res = []
-    for entry in by_agent.values():
-        hrs = entry.pop("_hours")
-        entry["average_resolution_hours"] = round(hrs / entry["total_closed"], 2) if entry["total_closed"] else 0.0
-        res.append(entry)
-    return res
+    rows = q.group_by(User.id, User.name).all()
+    return [
+        {
+            "agent_id": r.agent_id,
+            "agent_name": r.agent_name,
+            "within_8_hours": int(r.w8 or 0),
+            "within_24_hours": int(r.w24 or 0),
+            "within_48_hours": int(r.w48 or 0),
+            "beyond_48_hours": int(r.b48 or 0),
+            "total_closed": int(r.total_closed or 0),
+            "average_resolution_hours": round(float(r.avg_hours or 0.0), 2) if r.total_closed else 0.0,
+        }
+        for r in rows
+    ]
 
 
-async def get_open_ticket_ageing_metrics(
+def get_open_ticket_ageing_metrics(
     db: Session,
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
     department_ids: Optional[List[int]] = None,
     **kwargs,
 ) -> Dict:
-    now = datetime.now(timezone.utc)
-    q = (
-        db.query(Ticket, Status.name)
-        .join(Status, Ticket.status_id == Status.id)
-        .filter(func.lower(Status.name).in_(["open", "in-progress", "in progress"]))
-    )
-    q = _apply_scope(q, department_ids=department_ids, start_dt=start_dt, end_dt=end_dt, db=db)
-    rows = q.all()
-
     cfg = settings_repository.get_settings(db)
     low_max = cfg.frt_low_max_hours
     med_max = cfg.frt_medium_max_hours
     high_max = cfg.frt_high_max_hours
 
-    open_cnt = in_prog_cnt = low = med = high = breached = 0
-    for t, st_name in rows:
-        if st_name.lower() == "open":
-            open_cnt += 1
-        else:
-            in_prog_cnt += 1
-        age_hours = (now - t.created_at).total_seconds() / 3600.0
-        if age_hours <= low_max:
-            low += 1
-        elif age_hours <= med_max:
-            med += 1
-        elif age_hours <= high_max:
-            high += 1
-        else:
-            breached += 1
+    now = datetime.now(timezone.utc)
+    age_hours_expr = func.greatest(0.0, func.extract("epoch", now - Ticket.created_at) / 3600.0)
+    q = (
+        db.query(
+            func.count(Ticket.id).label("total_active"),
+            func.coalesce(func.sum(case((func.lower(Status.name) == "open", 1), else_=0)), 0).label("open_cnt"),
+            func.coalesce(func.sum(case((func.lower(Status.name) != "open", 1), else_=0)), 0).label("in_prog_cnt"),
+            func.coalesce(func.sum(case((age_hours_expr <= low_max, 1), else_=0)), 0).label("low"),
+            func.coalesce(func.sum(case((and_(age_hours_expr > low_max, age_hours_expr <= med_max), 1), else_=0)), 0).label("med"),
+            func.coalesce(func.sum(case((and_(age_hours_expr > med_max, age_hours_expr <= high_max), 1), else_=0)), 0).label("high"),
+            func.coalesce(func.sum(case((age_hours_expr > high_max, 1), else_=0)), 0).label("breached"),
+        )
+        .join(Status, Ticket.status_id == Status.id)
+        .filter(func.lower(Status.name).in_(["open", "in-progress", "in progress"]))
+    )
+    q = _apply_scope(q, department_ids=department_ids, start_dt=start_dt, end_dt=end_dt, db=db)
+    row = q.one()
 
     return {
-        "open": open_cnt,
-        "in_progress": in_prog_cnt,
-        "total_active": len(rows),
-        "frt_low": low,
-        "frt_medium": med,
-        "frt_high": high,
-        "frt_breached": breached,
+        "open": int(row.open_cnt or 0),
+        "in_progress": int(row.in_prog_cnt or 0),
+        "total_active": int(row.total_active or 0),
+        "frt_low": int(row.low or 0),
+        "frt_medium": int(row.med or 0),
+        "frt_high": int(row.high or 0),
+        "frt_breached": int(row.breached or 0),
         "average_response_hours": 0.0,
         "thresholds": {
             "low_max": low_max,
@@ -325,7 +303,7 @@ async def get_open_ticket_ageing_metrics(
     }
 
 
-async def get_agent_open_ticket_ageing_metrics(
+def get_agent_open_ticket_ageing_metrics(
     db: Session,
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
@@ -427,7 +405,7 @@ def get_agent_priority_metrics(
     ]
 
 
-async def get_closure_sla_metrics(
+def get_closure_sla_metrics(
     db: Session,
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
@@ -440,35 +418,27 @@ async def get_closure_sla_metrics(
     high_max = cfg.sla_high_max_hours
 
     now = datetime.now(timezone.utc)
+    age_hours_expr = func.greatest(0.0, func.extract("epoch", now - Ticket.created_at) / 3600.0)
     q = (
-        db.query(Ticket)
+        db.query(
+            func.count(Ticket.id).label("total"),
+            func.coalesce(func.sum(case((age_hours_expr <= low_max, 1), else_=0)), 0).label("low"),
+            func.coalesce(func.sum(case((and_(age_hours_expr > low_max, age_hours_expr <= med_max), 1), else_=0)), 0).label("med"),
+            func.coalesce(func.sum(case((and_(age_hours_expr > med_max, age_hours_expr <= high_max), 1), else_=0)), 0).label("high"),
+            func.coalesce(func.sum(case((age_hours_expr > high_max, 1), else_=0)), 0).label("breached"),
+        )
         .join(Status, Ticket.status_id == Status.id)
         .filter(func.lower(Status.name).in_(["open", "in-progress", "in progress"]))
     )
     q = _apply_scope(q, department_ids=department_ids, start_dt=start_dt, end_dt=end_dt, db=db)
-    active_tickets = q.all()
-
-    low = med = high = breached = 0
-    for t in active_tickets:
-        created = t.created_at
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=timezone.utc)
-        age_hours = max(0.0, (now - created).total_seconds() / 3600.0)
-        if age_hours <= low_max:
-            low += 1
-        elif age_hours <= med_max:
-            med += 1
-        elif age_hours <= high_max:
-            high += 1
-        else:
-            breached += 1
+    row = q.one()
 
     sla_bucket = {
-        "low": low,
-        "medium": med,
-        "high": high,
-        "breached": breached,
-        "total": len(active_tickets),
+        "low": int(row.low or 0),
+        "medium": int(row.med or 0),
+        "high": int(row.high or 0),
+        "breached": int(row.breached or 0),
+        "total": int(row.total or 0),
     }
     return {
         "resolution_72h": sla_bucket,

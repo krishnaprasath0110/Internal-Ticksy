@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'react-toastify';
+import api from '../../services/api';
 import { getSystemSettings, updateSystemSettings, runMaintenanceNow } from '../../services/settings';
 
 const AdminSettingsPage = () => {
@@ -14,6 +15,7 @@ const AdminSettingsPage = () => {
     auto_escalate_priority: true,
     auto_archive_enabled: false,
     auto_archive_after_hours: 168,
+    notify_initial_agents_email: false,
   });
   const [meta, setMeta] = useState({
     email_configured: false,
@@ -23,7 +25,20 @@ const AdminSettingsPage = () => {
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [polling, setPolling] = useState(false);
   const [runningMaintenance, setRunningMaintenance] = useState(false);
+
+  const handlePollNow = async () => {
+    setPolling(true);
+    try {
+      await api.post('/support-emails/poll-now');
+      toast.success('Email poll completed');
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to poll emails');
+    } finally {
+      setPolling(false);
+    }
+  };
 
   const loadSettings = async () => {
     try {
@@ -39,6 +54,7 @@ const AdminSettingsPage = () => {
         auto_escalate_priority: Boolean(data.auto_escalate_priority),
         auto_archive_enabled: Boolean(data.auto_archive_enabled),
         auto_archive_after_hours: data.auto_archive_after_hours,
+        notify_initial_agents_email: Boolean(data.notify_initial_agents_email),
       });
       setMeta({
         email_configured: Boolean(data.email_configured),
@@ -273,6 +289,42 @@ const AdminSettingsPage = () => {
           </div>
         </div>
 
+        {/* Initial Agent Email Notifications */}
+        <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-gray-900">Initial Support Group Email Notifications</h2>
+              <p className="text-sm text-gray-500">
+                When <strong>OFF</strong> (recommended for high ticket volume), new inbound email tickets appear in the Tickets queue without emailing Initial Support Agents. Assigned agents still receive emails when a ticket is assigned to them.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 cursor-pointer flex-shrink-0">
+              <input
+                type="checkbox"
+                checked={form.notify_initial_agents_email}
+                onChange={(e) => setForm((p) => ({ ...p, notify_initial_agents_email: e.target.checked }))}
+                className="h-5 w-5 text-indigo-600 rounded border-gray-300"
+              />
+              <span className="text-sm font-semibold text-gray-800">
+                {form.notify_initial_agents_email ? 'Enabled' : 'Disabled (Off)'}
+              </span>
+            </label>
+          </div>
+          <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between gap-3">
+            <span className="text-xs text-gray-500">
+              Manually fetch unread emails from configured Microsoft Graph mailboxes now.
+            </span>
+            <button
+              type="button"
+              onClick={handlePollNow}
+              disabled={polling}
+              className="px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {polling ? 'Polling...' : 'Poll Emails Now'}
+            </button>
+          </div>
+        </div>
+
         {/* Auto-Archive Solved / Closed Tickets */}
         <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -334,25 +386,6 @@ const AdminSettingsPage = () => {
               </div>
             </div>
           )}
-        </div>
-
-        {/* Email / System Status */}
-        <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-gray-900">SMTP Email Delivery Status</h2>
-            <p className="text-xs text-gray-500 mt-1">
-              Host: <code>{meta.smtp_host}</code> &bull; From: <code>{meta.emails_from_email}</code>
-            </p>
-          </div>
-          <span
-            className={`px-3 py-1 rounded-full text-xs font-semibold ${
-              meta.email_configured
-                ? 'bg-green-100 text-green-800'
-                : 'bg-amber-100 text-amber-800'
-            }`}
-          >
-            {meta.email_configured ? 'Live SMTP Configured' : 'Mock Credentials (No Live Emails)'}
-          </span>
         </div>
 
         <div className="flex items-center justify-end gap-3">

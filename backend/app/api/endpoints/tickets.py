@@ -1,4 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Form, File, UploadFile, Query
+from fastapi.responses import Response
+import mimetypes
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.schemas.ticket_schema import (
@@ -224,7 +226,7 @@ async def create_ticket(
 
 # READ Operations
 @router.get('/', response_model=List[TicketResponse])
-async def get_my_tickets(
+def get_my_tickets(
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
     department_id: Optional[int] = None,
@@ -238,8 +240,8 @@ async def get_my_tickets(
     status: Optional[str] = None,
     delayed: Optional[str] = None,
     scope: Optional[str] = "all",
-    skip: int = 0,
-    limit: int = 3000,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=3000),
 ):
     if agent_id:
         _ensure_agent_query_allowed(agent_id, current_user, db)
@@ -301,7 +303,7 @@ async def get_my_tickets(
 
 
 @router.get('/paginated', response_model=PaginatedTicketResponse)
-async def get_tickets_paginated(
+def get_tickets_paginated(
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
     department_id: Optional[int] = None,
@@ -320,8 +322,8 @@ async def get_tickets_paginated(
     include_archived: Optional[bool] = False,
     archived_only: Optional[bool] = False,
     scope: Optional[str] = "all",
-    page: int = 1,
-    page_size: int = 20,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
 ):
     common_params = dict(
         resolution_time_range=resolution_time_range,
@@ -388,7 +390,7 @@ async def get_tickets_paginated(
 
 
 @router.get('/{ticket_id}', response_model=TicketResponse)
-async def get_ticket_by_id(
+def get_ticket_by_id(
     ticket_id: int,
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -396,6 +398,31 @@ async def get_ticket_by_id(
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
     _ensure_ticket_access(ticket, current_user)
     return ticket
+
+
+@router.get('/{ticket_id}/attachments/{folder}/{filename}')
+def download_ticket_attachment(
+    ticket_id: int,
+    folder: str,
+    filename: str,
+    current_user: UserResponse = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve ticket attachment only to authorized users with safe download headers."""
+    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    _ensure_ticket_access(ticket, current_user)
+    data = s3_service.get_file_bytes(ticket_id, folder, filename)
+    if data is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/{ticket_id}/threads", response_model=ThreadResponse)
@@ -426,7 +453,8 @@ async def create_thread(
     requester_email = creator.get('email') if isinstance(creator, dict) else ticket.get('sender_email')
     requester_name = creator.get('name') if isinstance(creator, dict) else (ticket.get('sender_name') or requester_email or "User")
     if requester_email and requester_email != current_user.email:
-        await email_service.send_thread_notification(
+        background_tasks.add_task(
+            email_service.send_thread_notification,
             background_tasks=background_tasks,
             ticket_id=ticket_id,
             title=ticket['title'],
@@ -440,7 +468,8 @@ async def create_thread(
     if ticket.get('assigned_to'):
         agent_email = ticket['assigned_to']['email']
         if agent_email and agent_email != current_user.email:
-            await email_service.send_thread_notification(
+            background_tasks.add_task(
+                email_service.send_thread_notification,
                 background_tasks=background_tasks,
                 ticket_id=ticket_id,
                 title=ticket['title'],
@@ -458,7 +487,8 @@ async def create_thread(
         )
         for agent in agents:
             if agent.email and agent.email != current_user.email:
-                await email_service.send_thread_notification(
+                background_tasks.add_task(
+                    email_service.send_thread_notification,
                     background_tasks=background_tasks,
                     ticket_id=ticket_id,
                     title=ticket['title'],
@@ -552,7 +582,7 @@ def _queue_assignment_emails(
 
 # ROUTING / ESCALATION / RESOLUTION Operations
 @router.put('/{ticket_id}/route', response_model=TicketResponse)
-async def route_ticket_endpoint(
+def route_ticket_endpoint(
     ticket_id: int,
     payload: TicketRouteRequest,
     background_tasks: BackgroundTasks,
@@ -596,7 +626,7 @@ async def route_ticket_endpoint(
 
 
 @router.post('/{ticket_id}/resolve', response_model=TicketResponse)
-async def resolve_ticket_endpoint(
+def resolve_ticket_endpoint(
     ticket_id: int,
     payload: TicketResolveRequest,
     current_user: UserResponse = Depends(deny_watcher),
@@ -614,7 +644,7 @@ async def resolve_ticket_endpoint(
 
 
 @router.post('/{ticket_id}/claim', response_model=TicketResponse)
-async def claim_ticket_endpoint(
+def claim_ticket_endpoint(
     ticket_id: int,
     current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db),
@@ -626,7 +656,7 @@ async def claim_ticket_endpoint(
 
 
 @router.put('/{ticket_id}/assign-agent/{agent_id}', response_model=TicketResponse)
-async def assign_ticket_to_agent(
+def assign_ticket_to_agent(
     ticket_id: int,
     agent_id: int,
     background_tasks: BackgroundTasks,
@@ -669,7 +699,7 @@ async def assign_ticket_to_agent(
 
 
 @router.put('/{ticket_id}/reassign/{category_id}', response_model=TicketResponse)
-async def reassign_ticket(
+def reassign_ticket(
     ticket_id: int,
     category_id: int,
     background_tasks: BackgroundTasks,
@@ -715,7 +745,7 @@ async def reassign_ticket(
 
 
 @router.put('/{ticket_id}/reopen', response_model=TicketResponse)
-async def reopen_ticket_endpoint(
+def reopen_ticket_endpoint(
     ticket_id: int,
     current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db)
@@ -727,7 +757,7 @@ async def reopen_ticket_endpoint(
 
 
 @router.put('/{ticket_id}/status', response_model=TicketResponse)
-async def update_ticket_status(
+def update_ticket_status(
     ticket_id: int,
     status_update: TicketStatusUpdate,
     background_tasks: BackgroundTasks,
@@ -759,7 +789,7 @@ async def update_ticket_status(
 
 
 @router.put('/{ticket_id}/priority', response_model=TicketResponse)
-async def update_ticket_priority(
+def update_ticket_priority(
     ticket_id: int,
     priority_update: TicketPriorityUpdate,
     db: Session = Depends(get_db),
@@ -771,7 +801,7 @@ async def update_ticket_priority(
 
 
 @router.put('/{ticket_id}/issue-classification', response_model=TicketResponse)
-async def update_ticket_issue_classification(
+def update_ticket_issue_classification(
     ticket_id: int,
     payload: TicketIssueClassificationUpdate,
     db: Session = Depends(get_db),
@@ -797,17 +827,10 @@ def get_agent_ticket_dashboard(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Get a comprehensive view of tickets for an agent, including:
-    1. Tickets from all categories they are assigned to
-    2. Category-wise ticket breakdown with metrics
+    Get a comprehensive view of tickets for an agent (strictly scoped by role and department).
     """
-    # Check if the user is requesting their own dashboard or has admin/supervisor rights
-    if current_user.id != agent_id and current_user.role.name not in ['admin', 'department-manager', 'department-supervisor']:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not enough permissions"
-        )
-    
+    _ensure_agent_query_allowed(agent_id, current_user, db)
+
     return ticket_repository.get_agent_ticket_dashboard(
         agent_id, db, skip, limit, program_id=program_id, batch_id=batch_id
     )
@@ -815,7 +838,7 @@ def get_agent_ticket_dashboard(
 
 # READ Operation
 @router.get('/category/{category_id}/agents')
-async def get_agents_by_category(
+def get_agents_by_category(
     category_id: int,
     team_id: Optional[int] = None,
     db: Session = Depends(get_db),

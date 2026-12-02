@@ -25,4 +25,7 @@ class SystemSetting(Base):
     auto_archive_enabled = Column(Boolean, nullable=False, default=False)
     auto_archive_after_hours = Column(Integer, nullable=False, default=168)
 
+    # Whether Stage-1 Initial Triage agents receive email notifications for every new email ticket
+    notify_initial_agents_email = Column(Boolean, nullable=False, default=False)
+
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

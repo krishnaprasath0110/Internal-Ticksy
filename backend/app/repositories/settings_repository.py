@@ -186,7 +186,23 @@ def ensure_schema_ready(db: Session) -> None:
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
         );
     """))
+    db.execute(text("ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS notify_initial_agents_email BOOLEAN NOT NULL DEFAULT FALSE;"))
+    db.execute(text("""
+        CREATE TABLE IF NOT EXISTS used_password_reset_tokens (
+            jti VARCHAR(128) PRIMARY KEY,
+            used_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
+        );
+    """))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_archived ON tickets(is_archived);"))
+    db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_assigned_to ON tickets(assigned_to);"))
+    db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_department_id ON tickets(department_id);"))
+    db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_status_id ON tickets(status_id);"))
+    db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_created_at_desc ON tickets(created_at DESC);"))
+    db.execute(text("""
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_tickets_email_message_id_nonnull
+        ON tickets(email_message_id)
+        WHERE email_message_id IS NOT NULL;
+    """))
     db.execute(text("""
         INSERT INTO system_settings (
             id, frt_low_max_hours, frt_medium_max_hours, frt_high_max_hours,
@@ -223,6 +239,7 @@ def update_settings(db: Session, payload: SystemSettingsUpdate) -> SystemSetting
         row.auto_escalate_priority = payload.auto_escalate_priority
         row.auto_archive_enabled = payload.auto_archive_enabled
         row.auto_archive_after_hours = payload.auto_archive_after_hours
+        row.notify_initial_agents_email = payload.notify_initial_agents_email
         row.updated_at = datetime.now(timezone.utc)
     db.refresh(row)
     return row

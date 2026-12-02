@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request, BackgroundTasks
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
 from app.core.auth import create_access_token, get_current_user
+from app.core.rate_limit import login_rate_limiter, reset_rate_limiter
 from app.repositories import user_repository
 from app.core.security import verify_password, create_password_reset_token, verify_password_reset_token, get_password_hash
 from datetime import timedelta
@@ -37,10 +39,11 @@ async def get_current_user_info(current_user = Depends(get_current_user)):
     return current_user
 
 @router.post("/login", response_model=Token)
-async def login(login_data: LoginRequest, db: Session = Depends(get_db)):
+def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_db)):
     """
     Login with JSON body for API clients
     """
+    login_rate_limiter.check(request, "login", login_data.email)
     # Authenticate user with department information loaded
     user = db.query(User).filter(User.email == login_data.email).options(
         joinedload(User.role),
@@ -101,11 +104,12 @@ async def login(login_data: LoginRequest, db: Session = Depends(get_db)):
     }
 
 @router.post("/login/form", response_model=Token)
-async def login_form(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login_form(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     """
     Login with form data for Swagger UI
     Use username field for email
     """
+    login_rate_limiter.check(request, "login_form", form_data.username)
     # Authenticate user with department information loaded
     user = db.query(User).filter(User.email == form_data.username).options(
         joinedload(User.role),
@@ -283,13 +287,15 @@ async def moodle_sso(
 
 # Email auto-login endpoint
 @router.get("/email-login")
-async def email_auto_login(
+def email_auto_login(
+    request: Request,
     token: str,
     db: Session = Depends(get_db)
 ):
     """
     Handle auto-login from email links. Expects a JWT token containing user information.
     """
+    login_rate_limiter.check(request, "email_login")
     try:
         # Verify and decode the JWT token
         payload = jwt.decode(
@@ -301,9 +307,6 @@ async def email_auto_login(
         # Extract user info from payload
         email = payload.get("email")
         ticket_id = payload.get("ticket_id")
-        
-        print("Email:", email)
-        print("Ticket ID:", ticket_id)
         
         if not email:
             raise HTTPException(
@@ -380,19 +383,13 @@ async def email_auto_login(
             "sso_data": encoded_auth
         }
         
-        # Add ticket ID to redirect to specific ticket if provided
         if ticket_id:
-            # Use a more explicit redirect parameter that the frontend can easily detect
             params["ticket_redirect"] = str(ticket_id)
-            # Also include the full path for compatibility
             params["redirect"] = f"/tickets/{ticket_id}"
-            print(f"Redirecting to ticket ID: {ticket_id}")
         else:
-            # Default to dashboard if no ticket ID
             params["redirect"] = "/dashboard"
-        
+
         redirect_url = f"{settings.FRONTEND_URL}?{urlencode(params)}"
-        print(f"Full redirect URL: {redirect_url}")
         return RedirectResponse(url=redirect_url)
         
     except ExpiredSignatureError:
@@ -407,7 +404,8 @@ async def email_auto_login(
         )
 
 @router.post("/password-reset/request", response_model=PasswordResetResponse)
-async def request_password_reset(
+def request_password_reset(
+    request: Request,
     request_data: PasswordResetRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
@@ -416,34 +414,41 @@ async def request_password_reset(
     Request a password reset. Sends an email with a reset link if the email exists.
     Always returns success to prevent email enumeration.
     """
+    reset_rate_limiter.check(request, "pwd_reset_req", request_data.email_address)
     user = user_repository.get_user_by_email(db, request_data.email_address)
-    if user:
-        # Generate reset token
+    if user and user.is_active:
         token = create_password_reset_token(user.email)
-        
-        # Create reset URL
         reset_url = f"{settings.FRONTEND_URL}/reset-password?token={token}"
-        
-        # Send email
         subject = "Password Reset Request"
         body = email_templates.get_password_reset_template(user.name, reset_url)
-        
         background_tasks.add_task(
             email_service.send_email,
             recipients=[user.email],
             subject=subject,
             body=body
         )
-    
+
     return {"message": "If the email exists in our system, you will receive a password reset link"}
 
 @router.post("/password-reset/verify", response_model=PasswordResetResponse)
-async def verify_reset_token(token_data: PasswordResetVerify):
+def verify_reset_token(request: Request, token_data: PasswordResetVerify, db: Session = Depends(get_db)):
     """
-    Verify if a password reset token is valid without consuming it
+    Verify if a password reset token is valid and not yet consumed.
     """
+    reset_rate_limiter.check(request, "pwd_reset_verify")
     try:
-        email = verify_password_reset_token(token_data.token)
+        claims = verify_password_reset_token(token_data.token, return_claims=True)
+        jti = claims.get("jti")
+        if jti:
+            used = db.execute(
+                text("SELECT 1 FROM used_password_reset_tokens WHERE jti = :jti"),
+                {"jti": jti},
+            ).first()
+            if used:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Reset token has already been used"
+                )
         return {"message": "Token is valid"}
     except JWTError:
         raise HTTPException(
@@ -452,27 +457,46 @@ async def verify_reset_token(token_data: PasswordResetVerify):
         )
 
 @router.post("/password-reset/complete", response_model=PasswordResetResponse)
-async def complete_password_reset(
+def complete_password_reset(
+    request: Request,
     reset_data: PasswordResetComplete,
     db: Session = Depends(get_db)
 ):
     """
-    Complete the password reset process by setting a new password
+    Complete the password reset process by setting a new password (strictly single-use token).
     """
+    reset_rate_limiter.check(request, "pwd_reset_complete")
     try:
-        email = verify_password_reset_token(reset_data.token)
+        claims = verify_password_reset_token(reset_data.token, return_claims=True)
+        email = claims.get("email")
+        jti = claims.get("jti")
+        if jti:
+            inserted = db.execute(
+                text("""
+                    INSERT INTO used_password_reset_tokens (jti)
+                    VALUES (:jti)
+                    ON CONFLICT (jti) DO NOTHING
+                    RETURNING jti
+                """),
+                {"jti": jti},
+            ).first()
+            if not inserted:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Reset token has already been used"
+                )
+
         user = user_repository.get_user_by_email(db, email)
-        
-        if not user:
+        if not user or not user.is_active:
+            db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="User not found"
             )
-        
-        # Update password
+
         user.password = get_password_hash(reset_data.new_password)
         db.commit()
-        
+
         return {"message": "Password has been reset successfully"}
     except JWTError:
         raise HTTPException(

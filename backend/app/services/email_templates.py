@@ -132,19 +132,22 @@ def generate_view_ticket_button(email: str, ticket_id: int) -> str:
     """
 
 def get_ticket_creation_candidate_template(ticket_id: int, title: str, description: str, creator_name: str, creator_email: str) -> str:
+    safe_title = html.escape(title or "")
+    safe_creator = html.escape(creator_name or "")
+    safe_desc = html.escape(description or "").replace("\n", "<br>")
     content = f"""
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{safe_title}</h2>
             </div>
             <div class="card-body">
-                <p>Dear {creator_name},</p>
+                <p>Dear {safe_creator},</p>
                 <p>Your support request has been successfully received.</p>
                 
                 <div class="message-box">
                     <div class="sender-name">Your Request</div>
-                    <div class="message-content">{description}</div>
+                    <div class="message-content">{safe_desc}</div>
                 </div>
                 
                 <div class="footer">
@@ -158,19 +161,23 @@ def get_ticket_creation_candidate_template(ticket_id: int, title: str, descripti
     return BASE_HTML_TEMPLATE.format(content=content)
 
 def get_ticket_creation_agent_template(ticket_id: int, title: str, description: str, creator_name: str, agent_name: str, agent_email: str) -> str:
+    safe_title = html.escape(title or "")
+    safe_creator = html.escape(creator_name or "")
+    safe_agent = html.escape(agent_name or "Agent")
+    safe_desc = html.escape(description or "").replace("\n", "<br>")
     content = f"""
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{safe_title}</h2>
             </div>
             <div class="card-body">
-                <p>Dear {agent_name},</p>
+                <p>Dear {safe_agent},</p>
                 <p>A new support ticket has been assigned to you.</p>
                 
                 <div class="message-box">
-                    <div class="sender-name">{creator_name}</div>
-                    <div class="message-content">{description}</div>
+                    <div class="sender-name">{safe_creator}</div>
+                    <div class="message-content">{safe_desc}</div>
                 </div>
                 
                 <div class="footer">
@@ -184,19 +191,23 @@ def get_ticket_creation_agent_template(ticket_id: int, title: str, description: 
     return BASE_HTML_TEMPLATE.format(content=content)
 
 def get_thread_reply_candidate_template(ticket_id: int, title: str, sender_name: str, recipient_name: str, recipient_email: str, message: str) -> str:
+    safe_title = html.escape(title or "")
+    safe_sender = html.escape(sender_name or "")
+    safe_recipient = html.escape(recipient_name or "")
+    safe_message = html.escape(message or "").replace("\n", "<br>")
     content = f"""
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{safe_title}</h2>
             </div>
             <div class="card-body">
-                <p>Dear {recipient_name},</p>
+                <p>Dear {safe_recipient},</p>
                 <p>Our team has responded to your support request.</p>
                 
                 <div class="message-box">
-                    <div class="sender-name">{sender_name}</div>
-                    <div class="message-content">{message}</div>
+                    <div class="sender-name">{safe_sender}</div>
+                    <div class="message-content">{safe_message}</div>
                 </div>
                 
                 <div class="footer">
@@ -210,18 +221,22 @@ def get_thread_reply_candidate_template(ticket_id: int, title: str, sender_name:
     return BASE_HTML_TEMPLATE.format(content=content)
 
 def get_thread_reply_agent_template(ticket_id: int, title: str, sender_name: str, recipient_name: str, recipient_email: str, message: str) -> str:
+    safe_title = html.escape(title or "")
+    safe_sender = html.escape(sender_name or "")
+    safe_recipient = html.escape(recipient_name or "Agent")
+    safe_message = html.escape(message or "").replace("\n", "<br>")
     content = f"""
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{safe_title}</h2>
             </div>
             <div class="card-body">
-                <p>Dear {recipient_name},</p>
+                <p>Dear {safe_recipient},</p>
                 
                 <div class="message-box">
-                    <div class="sender-name">{sender_name}</div>
-                    <div class="message-content">{message}</div>
+                    <div class="sender-name">{safe_sender}</div>
+                    <div class="message-content">{safe_message}</div>
                 </div>
                 
                 <div class="footer">
@@ -320,18 +335,20 @@ def get_ticket_assignment_agent_template(
     return BASE_HTML_TEMPLATE.format(content=content)
 
 def get_tat_exceeded_template(ticket_id: int, title: str, created_at: str, tat_hours: int, recipient_email: str) -> str:
+    safe_title = html.escape(title or "")
+    safe_created = html.escape(str(created_at or ""))
     content = f"""
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{safe_title}</h2>
             </div>
             <div class="card-body">
                 <p>Dear Agent,</p>
                 <p>This is to inform you that the Turn Around Time (TAT) for the following ticket has been exceeded:</p>
                 
-                <p><strong>Ticket:</strong> #{ticket_id} - {title}<br>
-                <strong>Created At:</strong> {created_at}<br>
+                <p><strong>Ticket:</strong> #{ticket_id} - {safe_title}<br>
+                <strong>Created At:</strong> {safe_created}<br>
                 <strong>TAT:</strong> {tat_hours} hours</p>
                 
                 <div class="footer">
@@ -348,19 +365,22 @@ def get_tat_exceeded_template(ticket_id: int, title: str, created_at: str, tat_h
     return BASE_HTML_TEMPLATE.format(content=content)
 
 def get_ticket_closed_agent_template(ticket_id: int, title: str, closing_reason: str, agent_name: str, agent_email: str) -> str:
+    safe_title = html.escape(title or "")
+    safe_agent = html.escape(agent_name or "Agent")
+    safe_reason = html.escape(closing_reason or "").replace("\n", "<br>")
     content = f"""
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{safe_title}</h2>
             </div>
             <div class="card-body">
-                <p>Dear {agent_name},</p>
-                <p>The ticket #{ticket_id} - "{title}" has been closed.</p>
+                <p>Dear {safe_agent},</p>
+                <p>The ticket #{ticket_id} - "{safe_title}" has been closed.</p>
                 
                 <div class="message-box">
                     <div class="sender-name">Closing Reason</div>
-                    <div class="message-content">{closing_reason}</div>
+                    <div class="message-content">{safe_reason}</div>
                 </div>
                 
                 <div class="footer">
@@ -374,19 +394,22 @@ def get_ticket_closed_agent_template(ticket_id: int, title: str, closing_reason:
     return BASE_HTML_TEMPLATE.format(content=content)
 
 def get_ticket_closed_requester_template(ticket_id: int, title: str, closing_reason: str, requester_name: str, requester_email: str) -> str:
+    safe_title = html.escape(title or "")
+    safe_requester = html.escape(requester_name or "")
+    safe_reason = html.escape(closing_reason or "").replace("\n", "<br>")
     content = f"""
         <div class="card">
             <div class="card-header">
                 <div class="ticket-number">Ticket #{ticket_id}</div>
-                <h2 class="ticket-title">{title}</h2>
+                <h2 class="ticket-title">{safe_title}</h2>
             </div>
             <div class="card-body">
-                <p>Dear {requester_name},</p>
-                <p>Your ticket #{ticket_id} - "{title}" has been closed.</p>
+                <p>Dear {safe_requester},</p>
+                <p>Your ticket #{ticket_id} - "{safe_title}" has been closed.</p>
                 
                 <div class="message-box">
                     <div class="sender-name">Closing Reason</div>
-                    <div class="message-content">{closing_reason}</div>
+                    <div class="message-content">{safe_reason}</div>
                 </div>
                 
                 <div class="footer">
@@ -400,14 +423,16 @@ def get_ticket_closed_requester_template(ticket_id: int, title: str, closing_rea
     return BASE_HTML_TEMPLATE.format(content=content)
 
 def get_password_reset_template(user_name: str, reset_url: str) -> str:
+    safe_name = html.escape(user_name or "")
+    safe_url = html.escape(reset_url or "", quote=True)
     return f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2 style="color: #2196f3;">Password Reset Request</h2>
-        <p>Hello {user_name},</p>
+        <p>Hello {safe_name},</p>
         <p>We received a request to reset your password. If you didn't make this request, you can safely ignore this email.</p>
         <p>To reset your password, click the button below. This link will expire in 1 hour.</p>
         <div style="text-align: center; margin: 30px 0;">
-            <a href="{reset_url}" 
+            <a href="{safe_url}" 
                style="background-color: #2196f3; 
                       color: white; 
                       padding: 12px 24px; 
@@ -419,7 +444,7 @@ def get_password_reset_template(user_name: str, reset_url: str) -> str:
         </div>
         <p style="color: #666; font-size: 0.9em;">
             If the button doesn't work, you can copy and paste this link into your browser:<br>
-            <span style="color: #2196f3;">{reset_url}</span>
+            <span style="color: #2196f3;">{safe_url}</span>
         </p>
         <p style="color: #666; font-size: 0.9em; margin-top: 30px;">
             This is an automated message, please do not reply to this email.
@@ -428,6 +453,10 @@ def get_password_reset_template(user_name: str, reset_url: str) -> str:
     """
 
 def get_new_user_credentials_template(user_name: str, email: str, password: str, website_url: str, reset_url: str) -> str:
+    safe_name = html.escape(user_name or "")
+    safe_email = html.escape(email or "")
+    safe_password = html.escape(password or "")
+    safe_reset_url = html.escape(reset_url or "", quote=True)
     return f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
         <div style="background-color: #f8f9fa; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
@@ -435,14 +464,14 @@ def get_new_user_credentials_template(user_name: str, email: str, password: str,
             <p style="color: #666; margin: 0;">Your account has been created successfully</p>
         </div>
 
-        <p style="color: #444; font-size: 16px;">Hello {user_name},</p>
+        <p style="color: #444; font-size: 16px;">Hello {safe_name},</p>
         
         <p style="color: #444; line-height: 1.5;">Your Ticksy account has been created. Here are your login credentials:</p>
         
         <div style="background-color: #f8f9fa; border-left: 4px solid #2196f3; padding: 15px; margin: 20px 0;">
             <p style="margin: 5px 0;"><strong>Website URL:</strong> <a href="https://ticksy.futurense.com" style="color: #2196f3; text-decoration: none;">https://ticksy.futurense.com</a></p>
-            <p style="margin: 5px 0;"><strong>Email:</strong> {email}</p>
-            <p style="margin: 5px 0;"><strong>Password:</strong> {password}</p>
+            <p style="margin: 5px 0;"><strong>Email:</strong> {safe_email}</p>
+            <p style="margin: 5px 0;"><strong>Password:</strong> {safe_password}</p>
         </div>
         
         <p style="color: #444; line-height: 1.5;">
@@ -450,7 +479,7 @@ def get_new_user_credentials_template(user_name: str, email: str, password: str,
         </p>
         
         <div style="margin: 30px 0; text-align: center;">
-            <a href="{reset_url}" 
+            <a href="{safe_reset_url}" 
                style="display: inline-block; background-color: #2196f3; color: white; 
                       text-decoration: none; padding: 12px 24px; border-radius: 4px; 
                       font-weight: bold;">
@@ -466,7 +495,7 @@ def get_new_user_credentials_template(user_name: str, email: str, password: str,
         
         <p style="color: #666; font-size: 0.9em; margin-top: 30px;">
             If the button doesn't work, you can copy and paste this link into your browser:<br>
-            <span style="color: #2196f3;">{reset_url}</span>
+            <span style="color: #2196f3;">{safe_reset_url}</span>
         </p>
         
         <p style="color: #666; font-size: 0.9em; margin-top: 30px;">

@@ -8,7 +8,7 @@ import email
 import re
 import logging
 from typing import Optional, List, Dict, Any
-from sqlalchemy import and_, or_, func
+from sqlalchemy import and_, or_, func, text
 from sqlalchemy.exc import IntegrityError
 from app.core.config import settings
 from app.db.session import SessionLocal
@@ -61,6 +61,31 @@ class EmailService:
             if in_reply_to:
                 headers["In-Reply-To"] = in_reply_to
             
+            if settings.SMTP_HOST == "smtp.sendgrid.net" and settings.SENDGRID_API_KEY:
+                import httpx
+
+                payload = {
+                    "personalizations": [{"to": [{"email": r} for r in recipients]}],
+                    "from": {"email": settings.EMAILS_FROM_EMAIL, "name": settings.EMAILS_FROM_NAME},
+                    "subject": subject,
+                    "content": [{"type": "text/html" if html else "text/plain", "value": body}],
+                }
+                if headers:
+                    payload["headers"] = headers
+
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    resp = await client.post(
+                        "https://api.sendgrid.com/v3/mail/send",
+                        headers={
+                            "Authorization": f"Bearer {settings.SENDGRID_API_KEY}",
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    )
+                    resp.raise_for_status()
+                logger.info(f"Email sent via SendGrid API to {recipients} with subject: {subject}")
+                return True
+
             message = MessageSchema(
                 subject=subject,
                 recipients=recipients,
@@ -158,12 +183,14 @@ class EmailService:
             )
         )
         
-        # Send email with threading headers
-        await self.send_email(
-            subject,
-            [recipient_email],
-            body
-        )
+        try:
+            await self.send_email(
+                subject,
+                [recipient_email],
+                body
+            )
+        except Exception:
+            logger.exception(f"Thread notification email failed for Ticket #{ticket_id} -> {recipient_email}")
 
     async def send_reassign_notification(
         self,
@@ -612,17 +639,25 @@ class EmailService:
                 message=f"Email from {sender_name or norm_sender}: {clean_subject[:120]}",
             ))
 
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            dup = db.query(Ticket).filter(Ticket.email_message_id == clean_msg_id).first()
+            return {"action": "skipped_duplicate", "ticket_id": dup.id if dup else None}
         db.refresh(new_ticket)
 
+        from app.db.models.system_setting import SystemSetting
+        sys_cfg = db.query(SystemSetting).filter(SystemSetting.id == 1).first()
+        notify_initial = bool(getattr(sys_cfg, "notify_initial_agents_email", False))
+
         sender_display = f"{(sender_name or '').strip()} <{norm_sender}>" if (sender_name or '').strip() else norm_sender
-        for agent in initial_agents:
-            if not agent.email:
-                continue
-            try:
-                if background_tasks is not None:
-                    background_tasks.add_task(
-                        self.send_ticket_assignment_email,
+        if notify_initial:
+            for agent in initial_agents:
+                if not agent.email:
+                    continue
+                try:
+                    sent = await self.send_ticket_assignment_email(
                         ticket_id=new_ticket.id,
                         title=new_ticket.title,
                         description=new_ticket.description,
@@ -632,83 +667,188 @@ class EmailService:
                         sender_info=sender_display,
                         is_queue_broadcast=True,
                     )
-                else:
-                    await self.send_ticket_assignment_email(
-                        ticket_id=new_ticket.id,
-                        title=new_ticket.title,
-                        description=new_ticket.description,
-                        agent_name=agent.name,
-                        agent_email=agent.email,
-                        department_name="Initial Support Group",
-                        sender_info=sender_display,
-                        is_queue_broadcast=True,
-                    )
-            except Exception:
-                logger.exception(f"Failed notifying initial agent {agent.email} for Ticket #{new_ticket.id}")
+                    logger.info(f"Initial agent email to {agent.email} for Ticket #{new_ticket.id}: sent={sent}")
+                except Exception:
+                    logger.exception(f"Failed notifying initial agent {agent.email} for Ticket #{new_ticket.id}")
 
         return {"action": "created", "ticket_id": new_ticket.id, "routing_stage": "initial_triage"}
 
     async def process_email_replies(self, background_tasks: Optional[BackgroundTasks] = None):
-        """Poll all active configured SupportEmailAccount IMAP inboxes (with .env fallback)."""
-        with SessionLocal() as db:
-            accounts = (
-                db.query(SupportEmailAccount)
-                .filter(SupportEmailAccount.is_active == True)
-                .order_by(SupportEmailAccount.id.asc())
-                .all()
+        """Poll all active configured inboxes guarded by a PostgreSQL advisory lock."""
+        EMAIL_POLL_LOCK_ID = 8842101
+        lock_db = SessionLocal()
+        acquired = False
+        try:
+            acquired = bool(
+                lock_db.execute(
+                    text("SELECT pg_try_advisory_lock(:lock_id)"),
+                    {"lock_id": EMAIL_POLL_LOCK_ID},
+                ).scalar()
             )
-            account_configs = [
-                {
-                    "id": acc.id,
-                    "email": acc.email_address,
-                    "host": acc.imap_host,
-                    "port": acc.imap_port,
-                    "username": acc.imap_username,
-                    "password": acc.imap_password,
-                    "use_ssl": acc.use_ssl,
-                }
-                for acc in accounts
-            ]
+            if not acquired:
+                logger.info("Email polling skipped: another worker/request holds the poll lock.")
+                return {"status": "skipped_locked"}
 
-        for cfg in account_configs:
-            if not cfg["password"] or cfg["password"].startswith("mock_"):
-                continue
-            try:
-                await self._process_email_account(
-                    background_tasks=background_tasks,
-                    host=cfg["host"],
-                    port=cfg["port"],
-                    username=cfg["username"],
-                    password=cfg["password"],
-                    use_ssl=cfg["use_ssl"],
-                    source_account_id=cfg["id"],
-                    support_email=cfg["email"],
+            with SessionLocal() as db:
+                accounts = (
+                    db.query(SupportEmailAccount)
+                    .filter(SupportEmailAccount.is_active == True)
+                    .order_by(SupportEmailAccount.id.asc())
+                    .all()
                 )
-            except Exception as exc:
-                logger.warning(f"IMAP polling failed for {cfg['email']}: {exc}")
+                account_configs = [
+                    {
+                        "id": acc.id,
+                        "email": acc.email_address,
+                        "host": acc.imap_host,
+                        "port": acc.imap_port,
+                        "username": acc.imap_username,
+                        "password": acc.imap_password,
+                        "use_ssl": acc.use_ssl,
+                    }
+                    for acc in accounts
+                ]
 
-        configured_emails = {cfg["email"].strip().lower() for cfg in account_configs if cfg.get("email")}
-        env_imap_user = (settings.IMAP_USER or "").strip()
-        if (
-            env_imap_user
-            and env_imap_user.lower() != "apikey"
-            and env_imap_user.lower() not in configured_emails
-            and settings.IMAP_PASSWORD
-            and not settings.IMAP_PASSWORD.startswith("mock_")
-        ):
-            try:
-                await self._process_email_account(
-                    background_tasks=background_tasks,
-                    host=settings.IMAP_HOST,
-                    port=settings.IMAP_PORT,
-                    username=env_imap_user,
-                    password=settings.IMAP_PASSWORD,
-                    use_ssl=True,
-                    source_account_id=None,
-                    support_email=env_imap_user,
+            for cfg in account_configs:
+                if not cfg["password"] or cfg["password"].startswith("mock_"):
+                    continue
+                try:
+                    await self._process_email_account(
+                        background_tasks=background_tasks,
+                        host=cfg["host"],
+                        port=cfg["port"],
+                        username=cfg["username"],
+                        password=cfg["password"],
+                        use_ssl=cfg["use_ssl"],
+                        source_account_id=cfg["id"],
+                        support_email=cfg["email"],
+                    )
+                except Exception as exc:
+                    logger.warning(f"IMAP polling failed for {cfg['email']}: {exc}")
+
+            configured_emails = {cfg["email"].strip().lower() for cfg in account_configs if cfg.get("email")}
+            env_imap_user = (settings.IMAP_USER or "").strip()
+            if (
+                env_imap_user
+                and env_imap_user.lower() != "apikey"
+                and env_imap_user.lower() not in configured_emails
+                and settings.IMAP_PASSWORD
+                and not settings.IMAP_PASSWORD.startswith("mock_")
+            ):
+                try:
+                    await self._process_email_account(
+                        background_tasks=background_tasks,
+                        host=settings.IMAP_HOST,
+                        port=settings.IMAP_PORT,
+                        username=env_imap_user,
+                        password=settings.IMAP_PASSWORD,
+                        use_ssl=True,
+                        source_account_id=None,
+                        support_email=env_imap_user,
+                    )
+                except Exception as exc:
+                    logger.warning(f".env IMAP polling failed for {env_imap_user}: {exc}")
+
+            if (
+                settings.AZURE_TENANT_ID
+                and settings.AZURE_CLIENT_ID
+                and settings.AZURE_CLIENT_SECRET
+                and settings.GRAPH_MAILBOX_EMAIL
+            ):
+                try:
+                    await self._poll_graph_mailbox(background_tasks=background_tasks)
+                except Exception as exc:
+                    logger.warning(f"Microsoft Graph polling failed for {settings.GRAPH_MAILBOX_EMAIL}: {exc}")
+        finally:
+            if acquired:
+                try:
+                    lock_db.execute(
+                        text("SELECT pg_advisory_unlock(:lock_id)"),
+                        {"lock_id": EMAIL_POLL_LOCK_ID},
+                    )
+                except Exception:
+                    pass
+            lock_db.close()
+
+    async def _get_graph_access_token(self) -> str:
+        """Obtain an app-only OAuth2 access token from Microsoft Entra ID."""
+        import httpx
+
+        token_url = f"https://login.microsoftonline.com/{settings.AZURE_TENANT_ID}/oauth2/v2.0/token"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                token_url,
+                data={
+                    "client_id": settings.AZURE_CLIENT_ID,
+                    "client_secret": settings.AZURE_CLIENT_SECRET,
+                    "scope": "https://graph.microsoft.com/.default",
+                    "grant_type": "client_credentials",
+                },
+            )
+            resp.raise_for_status()
+            return resp.json()["access_token"]
+
+    async def _poll_graph_mailbox(self, background_tasks: Optional[BackgroundTasks] = None):
+        """Fetch unread emails from one or more Microsoft 365 mailboxes via Microsoft Graph API."""
+        import httpx
+
+        mailboxes = [m.strip() for m in settings.GRAPH_MAILBOX_EMAIL.split(",") if m.strip()]
+        if not mailboxes:
+            return
+        token = await self._get_graph_access_token()
+        headers = {"Authorization": f"Bearer {token}"}
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for mailbox in mailboxes:
+                next_url = (
+                    f"https://graph.microsoft.com/v1.0/users/{mailbox}/mailFolders/inbox/messages"
+                    "?$filter=isRead eq false&$top=50&$orderby=receivedDateTime asc"
+                    "&$select=id,subject,body,from,internetMessageId"
                 )
-            except Exception as exc:
-                logger.warning(f".env IMAP polling failed for {env_imap_user}: {exc}")
+                pages = 0
+                while next_url and pages < 10:
+                    pages += 1
+                    try:
+                        resp = await client.get(next_url, headers=headers)
+                        resp.raise_for_status()
+                        data = resp.json()
+                        messages = data.get("value", [])
+                        next_url = data.get("@odata.nextLink")
+                    except Exception as exc:
+                        logger.warning(f"Microsoft Graph polling failed for {mailbox}: {exc}")
+                        break
+
+                    for msg in messages:
+                        msg_id = msg.get("id")
+                        subject = msg.get("subject") or "Email Inquiry"
+                        from_info = (msg.get("from") or {}).get("emailAddress") or {}
+                        sender_email = (from_info.get("address") or "").strip()
+                        sender_name = (from_info.get("name") or "").strip()
+                        body_obj = msg.get("body") or {}
+                        body_content = body_obj.get("content") or ""
+                        if body_obj.get("contentType", "").lower() == "html":
+                            body_content = re.sub(r"<[^>]+>", " ", body_content)
+                            body_content = re.sub(r"\s+", " ", body_content).strip()
+                        internet_msg_id = msg.get("internetMessageId") or msg_id
+
+                        if not sender_email or sender_email.lower() in {m.lower() for m in mailboxes}:
+                            continue
+
+                        with SessionLocal() as db:
+                            await self.ingest_parsed_email(
+                                db,
+                                source_account_id=None,
+                                support_email=mailbox,
+                                sender_email=sender_email,
+                                sender_name=sender_name,
+                                subject=subject,
+                                body=body_content,
+                                message_id=internet_msg_id,
+                                background_tasks=background_tasks,
+                            )
+
+                        patch_url = f"https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{msg_id}"
+                        await client.patch(patch_url, headers=headers, json={"isRead": True})
 
     async def _process_email_account(
         self,

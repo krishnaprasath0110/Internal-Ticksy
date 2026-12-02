@@ -1,6 +1,12 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Optional, List
 from app.schemas.role_schema import Role
+
+def _validate_optional_password(v: Optional[str]) -> Optional[str]:
+    if v is not None and v != "":
+        if len(v) < 8 or len(v) > 128:
+            raise ValueError("Password must be between 8 and 128 characters")
+    return v
 
 class DepartmentInfo(BaseModel):
     id: int
@@ -43,6 +49,11 @@ class AgentCreate(UserBase):
     department_ids: List[int] = []
     category_ids: List[int] = []
 
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v):
+        return _validate_optional_password(v)
+
 class UserCreate(BaseModel):
     name: str
     email: EmailStr
@@ -53,6 +64,11 @@ class UserCreate(BaseModel):
     department_id: Optional[int] = None
     team_id: Optional[int] = None
     department_ids: Optional[List[int]] = []
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v):
+        return _validate_optional_password(v)
 
 class CandidateCreate(UserCreate):
     pass
@@ -84,6 +100,11 @@ class UserUpdate(BaseModel):
     is_initial_agent: Optional[bool] = None
     password: Optional[str] = None
     department_ids: Optional[List[int]] = None
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v):
+        return _validate_optional_password(v)
 
 class UserDepartment(BaseModel):
     department: DepartmentInfo
