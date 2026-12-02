@@ -22,8 +22,8 @@ def ensure_schema_ready(db: Session) -> None:
         db.execute(
             text("""
                 INSERT INTO roles (name, description)
-                SELECT :name, :desc
-                WHERE NOT EXISTS (SELECT 1 FROM roles WHERE lower(name) = lower(:name));
+                SELECT CAST(:name AS VARCHAR), CAST(:desc AS TEXT)
+                WHERE NOT EXISTS (SELECT 1 FROM roles WHERE lower(name) = lower(CAST(:name AS VARCHAR)));
             """),
             {"name": role_name, "desc": role_desc},
         )
