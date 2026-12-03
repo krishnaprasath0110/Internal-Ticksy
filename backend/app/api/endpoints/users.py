@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, status, BackgroundTasks
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict
 
@@ -360,10 +360,18 @@ def update_agent(
 @router.delete('/{user_id}', status_code=status.HTTP_204_NO_CONTENT)
 def delete_user(
     user_id: int,
+    permanent: bool = Query(False, description="If true and user has no assigned tickets, permanently delete from DB"),
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_admin)
 ):
-    """Safe deactivation entrypoint: rejects with 409 if active tickets or sole dept manager."""
+    """Safe deactivation entrypoint, or permanent DB deletion when permanent=true and no tickets are assigned."""
+    if permanent:
+        user_repository.hard_delete_user(
+            db=db,
+            user_id=user_id,
+            actor_id=current_admin.id,
+        )
+        return None
     user_repository.safe_remove_user(
         db=db,
         user_id=user_id,

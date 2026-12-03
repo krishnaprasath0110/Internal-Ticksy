@@ -58,6 +58,57 @@ class S3Service:
             base_url = f"{base_url}/api"
         return f"{base_url}/tickets/{ticket_id}/attachments/{folder}/{unique_filename}"
 
+    def _store_bytes(
+        self,
+        content: bytes,
+        filename: str,
+        content_type: str | None,
+        ticket_id: int,
+        folder: str,
+    ) -> str:
+        """Persist validated attachment bytes to S3 or local storage and return its API URL."""
+        file_extension = self._validate_file_meta(filename, folder)
+        unique_filename = f"{uuid.uuid4()}{file_extension}"
+        s3_key = f"tickets/{ticket_id}/{folder}/{unique_filename}"
+
+        if self.use_local_fallback or not self.s3_client:
+            return self._save_locally(content, ticket_id, folder, unique_filename)
+        try:
+            self.s3_client.put_object(
+                Bucket=self.bucket_name,
+                Key=s3_key,
+                Body=content,
+                ContentType=content_type or "application/octet-stream",
+            )
+            base_url = settings.API_URL.rstrip("/")
+            if not base_url.endswith("/api"):
+                base_url = f"{base_url}/api"
+            return f"{base_url}/tickets/{ticket_id}/attachments/{folder}/{unique_filename}"
+        except (ClientError, BotoCoreError) as s3_err:
+            logger.warning(f"S3 upload failed ({s3_err}); falling back to local disk for {filename}")
+            return self._save_locally(content, ticket_id, folder, unique_filename)
+
+    def upload_raw_bytes(
+        self,
+        raw_files: List[tuple],
+        ticket_id: int,
+        folder: str = "new",
+    ) -> List[str]:
+        """Save raw (filename, bytes, content_type) attachments (e.g. from email), skipping invalid/oversized items."""
+        uploaded_files: List[str] = []
+        for item in (raw_files or [])[:MAX_FILES_PER_REQUEST]:
+            filename, content, content_type = item
+            if not filename or not content:
+                continue
+            if len(content) > MAX_FILE_BYTES:
+                logger.warning(f"Skipping email attachment '{filename}': exceeds 5MB limit")
+                continue
+            try:
+                uploaded_files.append(self._store_bytes(content, filename, content_type, ticket_id, folder))
+            except HTTPException as exc:
+                logger.warning(f"Skipping email attachment '{filename}': {exc.detail}")
+        return uploaded_files
+
     async def upload_files(self, files: List[UploadFile] | UploadFile, ticket_id: int, folder: str = 'new') -> List[str]:
         """
         Validate size/extension and upload files to S3 bucket or protected local storage.
@@ -72,34 +123,16 @@ class S3Service:
 
         for file in files_list:
             try:
-                file_extension = self._validate_file_meta(file.filename, folder)
+                self._validate_file_meta(file.filename, folder)
                 content = await file.read(MAX_FILE_BYTES + 1)
                 if len(content) > MAX_FILE_BYTES:
                     raise HTTPException(
                         status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                         detail=f"File '{file.filename}' exceeds 5MB limit",
                     )
-
-                unique_filename = f"{uuid.uuid4()}{file_extension}"
-                s3_key = f"tickets/{ticket_id}/{folder}/{unique_filename}"
-
-                if self.use_local_fallback or not self.s3_client:
-                    uploaded_files.append(self._save_locally(content, ticket_id, folder, unique_filename))
-                else:
-                    try:
-                        self.s3_client.put_object(
-                            Bucket=self.bucket_name,
-                            Key=s3_key,
-                            Body=content,
-                            ContentType=file.content_type or "application/octet-stream",
-                        )
-                        base_url = settings.API_URL.rstrip("/")
-                        if not base_url.endswith("/api"):
-                            base_url = f"{base_url}/api"
-                        uploaded_files.append(f"{base_url}/tickets/{ticket_id}/attachments/{folder}/{unique_filename}")
-                    except (ClientError, BotoCoreError) as s3_err:
-                        logger.warning(f"S3 upload failed ({s3_err}); falling back to local disk for {file.filename}")
-                        uploaded_files.append(self._save_locally(content, ticket_id, folder, unique_filename))
+                uploaded_files.append(
+                    self._store_bytes(content, file.filename, file.content_type, ticket_id, folder)
+                )
             finally:
                 await file.seek(0)
 

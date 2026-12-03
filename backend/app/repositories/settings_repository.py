@@ -193,6 +193,23 @@ def ensure_schema_ready(db: Session) -> None:
             used_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
         );
     """))
+    db.execute(text("""
+        CREATE TABLE IF NOT EXISTS processed_emails (
+            id SERIAL PRIMARY KEY,
+            mailbox VARCHAR(255) NOT NULL,
+            message_id VARCHAR(512) NOT NULL UNIQUE,
+            received_at TIMESTAMP WITH TIME ZONE,
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
+        );
+    """))
+    db.execute(text("CREATE INDEX IF NOT EXISTS idx_processed_emails_mailbox ON processed_emails(mailbox);"))
+    db.execute(text("""
+        CREATE TABLE IF NOT EXISTS graph_mailbox_checkpoints (
+            mailbox VARCHAR(255) PRIMARY KEY,
+            last_received_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
+        );
+    """))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_archived ON tickets(is_archived);"))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_assigned_to ON tickets(assigned_to);"))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_department_id ON tickets(department_id);"))

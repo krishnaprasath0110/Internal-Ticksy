@@ -203,6 +203,25 @@ const AgentsPage = () => {
     }
   };
 
+  const confirmPermanentDelete = async () => {
+    if (!removeTarget || !removalImpact) return;
+    if (!window.confirm(`Permanently delete ${removeTarget.name} (${removeTarget.email}) from the database? This cannot be undone.`)) {
+      return;
+    }
+    try {
+      setRemoving(true);
+      await userService.deleteUser(removeTarget.id, true);
+      toast.success(`${removeTarget.name} permanently deleted from database`);
+      setRemoveTarget(null);
+      setRemovalImpact(null);
+      await fetchAll();
+    } catch (err) {
+      toast.error(err?.detail || 'Permanent delete failed');
+    } finally {
+      setRemoving(false);
+    }
+  };
+
   const openTransferModal = async (agent) => {
     const initDept = agent.department_id ? String(agent.department_id) : (departments[0]?.id ? String(departments[0].id) : '');
     const initTeam = agent.team_id ? String(agent.team_id) : '';
@@ -610,7 +629,7 @@ const AgentsPage = () => {
                     />
                   </div>
 
-                  <div className="flex justify-end gap-3 pt-2">
+                  <div className="flex flex-wrap justify-end gap-3 pt-2">
                     <button
                       type="button"
                       onClick={() => setRemoveTarget(null)}
@@ -618,10 +637,20 @@ const AgentsPage = () => {
                     >
                       Cancel
                     </button>
+                    {removalImpact.can_remove_directly && removalImpact.role_name !== 'admin' && (
+                      <button
+                        type="button"
+                        onClick={confirmPermanentDelete}
+                        disabled={removing}
+                        className="px-4 py-2 bg-red-700 text-white rounded-md text-sm font-medium hover:bg-red-800 disabled:opacity-50"
+                      >
+                        {removing ? 'Deleting...' : 'Delete Permanently (DB)'}
+                      </button>
+                    )}
                     <button
                       type="submit"
                       disabled={removing}
-                      className="px-4 py-2 bg-red-600 text-white rounded-md text-sm font-medium hover:bg-red-700 disabled:opacity-50"
+                      className="px-4 py-2 bg-amber-600 text-white rounded-md text-sm font-medium hover:bg-amber-700 disabled:opacity-50"
                     >
                       {removing ? 'Processing...' : 'Confirm Safe Removal'}
                     </button>
@@ -871,11 +900,11 @@ const AgentsPage = () => {
                             </button>
                           </>
                         )}
-                        {agent.is_active && agent.id !== currentUser?.id && (
+                        {agent.id !== currentUser?.id && agent.role?.name !== 'admin' && (
                           <button
                             onClick={() => openSafeRemove(agent)}
                             className="text-red-600 hover:text-red-900 inline-flex items-center"
-                            title="Safe Remove / Deactivate"
+                            title={agent.is_active ? 'Safe Remove / Delete' : 'Permanently Delete from DB'}
                           >
                             <TrashIcon className="h-4 w-4" />
                           </button>

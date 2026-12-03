@@ -5,6 +5,8 @@ from email.header import decode_header
 from email.utils import parseaddr, parsedate_to_datetime
 import imaplib
 import email
+import base64
+import html
 import re
 import logging
 from typing import Optional, List, Dict, Any
@@ -20,6 +22,7 @@ from app.db.models.status import Status
 from app.db.models.ticket_activity import TicketActivity
 from app.db.models.notification import Notification
 from app.db.models.support_email_account import SupportEmailAccount
+from app.services.s3_service import s3_service
 from datetime import datetime, timedelta, timezone
 from . import email_templates
 import hashlib
@@ -525,6 +528,7 @@ class EmailService:
         in_reply_to: Optional[str] = None,
         references: Optional[str] = None,
         received_at: Optional[datetime] = None,
+        raw_attachments: Optional[List[tuple]] = None,
         background_tasks: Optional[BackgroundTasks] = None,
     ) -> Dict[str, Any]:
         """
@@ -563,11 +567,16 @@ class EmailService:
                 display_who = f"{sender_label} <{norm_sender}>" if sender_label else norm_sender
                 msg_text = f"[Email reply from {display_who}]\n\n{clean_body}"
 
+            reply_urls = (
+                s3_service.upload_raw_bytes(raw_attachments, reply_ticket.id, folder="thread")
+                if raw_attachments
+                else []
+            )
             db.add(Thread(
                 ticket_id=reply_ticket.id,
                 user_id=sender_user.id if sender_user else None,
                 message=msg_text,
-                attachments=[],
+                attachments=reply_urls,
                 is_system=False,
             ))
             db.add(TicketActivity(
@@ -617,6 +626,11 @@ class EmailService:
             db.rollback()
             dup = db.query(Ticket).filter(Ticket.email_message_id == clean_msg_id).first()
             return {"action": "skipped_duplicate", "ticket_id": dup.id if dup else None}
+
+        if raw_attachments:
+            saved_urls = s3_service.upload_raw_bytes(raw_attachments, new_ticket.id, folder="new")
+            if saved_urls:
+                new_ticket.attachments = saved_urls
 
         db.add(TicketActivity(
             ticket_id=new_ticket.id,
@@ -788,22 +802,121 @@ class EmailService:
             resp.raise_for_status()
             return resp.json()["access_token"]
 
+    def _get_or_init_graph_checkpoint(self, db, mailbox: str) -> datetime:
+        """Return the mailbox's last_received_at checkpoint, initializing to now on first run."""
+        row = db.execute(
+            text("SELECT last_received_at FROM graph_mailbox_checkpoints WHERE mailbox = :mb"),
+            {"mb": mailbox},
+        ).fetchone()
+        if row and row[0]:
+            dt = row[0]
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+        now_utc = datetime.now(timezone.utc)
+        db.execute(
+            text(
+                "INSERT INTO graph_mailbox_checkpoints (mailbox, last_received_at) "
+                "VALUES (:mb, :ts) ON CONFLICT (mailbox) DO NOTHING"
+            ),
+            {"mb": mailbox, "ts": now_utc},
+        )
+        db.commit()
+        return now_utc
+
+    def _get_seen_graph_message_ids(self, db, candidate_ids: List[str]) -> set:
+        """Return the subset of candidate_ids already recorded in processed_emails."""
+        if not candidate_ids:
+            return set()
+        rows = db.execute(
+            text("SELECT message_id FROM processed_emails WHERE message_id = ANY(:ids)"),
+            {"ids": list(candidate_ids)},
+        ).fetchall()
+        return {r[0] for r in rows}
+
+    def _record_graph_message_processed(
+        self,
+        db,
+        mailbox: str,
+        message_id: str,
+        received_dt: Optional[datetime],
+    ) -> None:
+        """Persist a processed Graph email ID and advance the mailbox checkpoint."""
+        db.execute(
+            text(
+                "INSERT INTO processed_emails (mailbox, message_id, received_at) "
+                "VALUES (:mb, :mid, :rcv) ON CONFLICT (message_id) DO NOTHING"
+            ),
+            {"mb": mailbox, "mid": message_id, "rcv": received_dt},
+        )
+        if received_dt is not None:
+            db.execute(
+                text(
+                    "INSERT INTO graph_mailbox_checkpoints (mailbox, last_received_at, updated_at) "
+                    "VALUES (:mb, :ts, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT (mailbox) DO UPDATE SET "
+                    "last_received_at = GREATEST(graph_mailbox_checkpoints.last_received_at, EXCLUDED.last_received_at), "
+                    "updated_at = CURRENT_TIMESTAMP"
+                ),
+                {"mb": mailbox, "ts": received_dt},
+            )
+        db.commit()
+
+    async def _fetch_graph_attachments(
+        self,
+        client,
+        headers: Dict[str, str],
+        mailbox: str,
+        msg_id: str,
+    ) -> List[tuple]:
+        """Download file attachments for a Graph message as (filename, bytes, content_type)."""
+        att_url = f"https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{msg_id}/attachments"
+        try:
+            resp = await client.get(att_url, headers=headers)
+            resp.raise_for_status()
+            items = resp.json().get("value", [])
+        except Exception as exc:
+            logger.warning(f"Failed to fetch Graph attachments for message {msg_id}: {exc}")
+            return []
+
+        raw_files: List[tuple] = []
+        for item in items:
+            if item.get("@odata.type") != "#microsoft.graph.fileAttachment":
+                continue
+            if item.get("isInline") and (item.get("size") or 0) < 1024:
+                continue
+            b64 = item.get("contentBytes")
+            name = item.get("name")
+            if not b64 or not name:
+                continue
+            try:
+                raw_bytes = base64.b64decode(b64)
+                raw_files.append((name, raw_bytes, item.get("contentType")))
+            except Exception as exc:
+                logger.warning(f"Failed to decode attachment '{name}' on message {msg_id}: {exc}")
+        return raw_files
+
     async def _poll_graph_mailbox(self, background_tasks: Optional[BackgroundTasks] = None):
-        """Fetch unread emails from one or more Microsoft 365 mailboxes via Microsoft Graph API."""
+        """Fetch new emails read-only (Mail.Read) from Microsoft 365 mailboxes via Graph API."""
         import httpx
 
         mailboxes = [m.strip() for m in settings.GRAPH_MAILBOX_EMAIL.split(",") if m.strip()]
         if not mailboxes:
             return
+        mailbox_set = {m.lower() for m in mailboxes}
         token = await self._get_graph_access_token()
         headers = {"Authorization": f"Bearer {token}"}
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             for mailbox in mailboxes:
+                with SessionLocal() as db:
+                    checkpoint_dt = self._get_or_init_graph_checkpoint(db, mailbox)
+
+                # Small 5-minute overlap prevents boundary misses; processed_emails deduplicates.
+                since_iso = (checkpoint_dt - timedelta(minutes=5)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 next_url = (
                     f"https://graph.microsoft.com/v1.0/users/{mailbox}/mailFolders/inbox/messages"
-                    "?$filter=isRead eq false&$top=50&$orderby=receivedDateTime asc"
-                    "&$select=id,subject,body,from,internetMessageId"
+                    f"?$filter=receivedDateTime ge {since_iso}&$top=50&$orderby=receivedDateTime asc"
+                    "&$select=id,subject,body,from,internetMessageId,receivedDateTime,hasAttachments"
                 )
                 pages = 0
                 while next_url and pages < 10:
@@ -818,8 +931,28 @@ class EmailService:
                         logger.warning(f"Microsoft Graph polling failed for {mailbox}: {exc}")
                         break
 
+                    candidate_ids = [
+                        (m.get("internetMessageId") or m.get("id"))
+                        for m in messages
+                        if (m.get("internetMessageId") or m.get("id"))
+                    ]
+                    with SessionLocal() as db:
+                        seen_ids = self._get_seen_graph_message_ids(db, candidate_ids)
+
                     for msg in messages:
                         msg_id = msg.get("id")
+                        internet_msg_id = msg.get("internetMessageId") or msg_id
+                        if not internet_msg_id or internet_msg_id in seen_ids:
+                            continue
+
+                        received_raw = msg.get("receivedDateTime")
+                        received_dt = None
+                        if received_raw:
+                            try:
+                                received_dt = datetime.fromisoformat(received_raw.replace("Z", "+00:00"))
+                            except ValueError:
+                                received_dt = None
+
                         subject = msg.get("subject") or "Email Inquiry"
                         from_info = (msg.get("from") or {}).get("emailAddress") or {}
                         sender_email = (from_info.get("address") or "").strip()
@@ -828,11 +961,16 @@ class EmailService:
                         body_content = body_obj.get("content") or ""
                         if body_obj.get("contentType", "").lower() == "html":
                             body_content = re.sub(r"<[^>]+>", " ", body_content)
+                            body_content = html.unescape(body_content)
                             body_content = re.sub(r"\s+", " ", body_content).strip()
-                        internet_msg_id = msg.get("internetMessageId") or msg_id
 
-                        if not sender_email or sender_email.lower() in {m.lower() for m in mailboxes}:
+                        if not sender_email or sender_email.lower() in mailbox_set:
+                            with SessionLocal() as db:
+                                self._record_graph_message_processed(db, mailbox, internet_msg_id, received_dt)
+                            seen_ids.add(internet_msg_id)
                             continue
+
+                        raw_attachments = await self._fetch_graph_attachments(client, headers, mailbox, msg_id)
 
                         with SessionLocal() as db:
                             await self.ingest_parsed_email(
@@ -844,11 +982,11 @@ class EmailService:
                                 subject=subject,
                                 body=body_content,
                                 message_id=internet_msg_id,
+                                raw_attachments=raw_attachments,
                                 background_tasks=background_tasks,
                             )
-
-                        patch_url = f"https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{msg_id}"
-                        await client.patch(patch_url, headers=headers, json={"isRead": True})
+                            self._record_graph_message_processed(db, mailbox, internet_msg_id, received_dt)
+                        seen_ids.add(internet_msg_id)
 
     async def _process_email_account(
         self,

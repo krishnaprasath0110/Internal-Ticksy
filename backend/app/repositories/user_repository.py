@@ -17,6 +17,7 @@ from app.db.models.thread import Thread
 from app.db.models.ticket_activity import TicketActivity
 from app.db.models.notification import Notification
 from app.db.models.user_transfer_history import UserTransferHistory
+from app.db.models.canned_response import CannedResponse
 from app.core.security import get_password_hash
 from app.schemas.user_schema import (
     UserCreate,
@@ -648,6 +649,68 @@ def safe_remove_user(
         "generated_password": generated_password,
         "is_active": False,
     }
+
+
+def hard_delete_user(db: Session, user_id: int, actor_id: int) -> Dict:
+    """
+    Permanently delete a user from the database when they have NO assigned tickets
+    and are not the sole active Department Manager or an Admin.
+    Preserves historical ticket/thread records by nulling non-assigned user references.
+    """
+    target = (
+        db.query(User)
+        .options(joinedload(User.role), joinedload(User.department))
+        .filter(User.id == user_id)
+        .first()
+    )
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if target.id == actor_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete your own account")
+
+    role_name = target.role.name.lower() if getattr(target, "role", None) and target.role.name else ""
+    if role_name == "admin":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Admin accounts cannot be permanently deleted")
+
+    assigned_count = db.query(Ticket).filter(Ticket.assigned_to == target.id).count()
+    if assigned_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot permanently delete {target.name}: {assigned_count} ticket(s) assigned to this user. Use Safe Remove to reassign/deactivate instead.",
+        )
+
+    if role_name == "department-manager" and target.department_id:
+        other_managers = (
+            db.query(User)
+            .join(Role, User.role_id == Role.id)
+            .filter(
+                User.department_id == target.department_id,
+                User.is_active == True,
+                User.id != target.id,
+                func.lower(Role.name) == "department-manager",
+            )
+            .count()
+        )
+        if other_managers == 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot permanently delete {target.name}: sole active Department Manager for this department.",
+            )
+
+    deleted_id = target.id
+    deleted_name = target.name
+    with transactional(db):
+        db.query(Ticket).filter(Ticket.created_by == deleted_id).update({Ticket.created_by: None}, synchronize_session=False)
+        db.query(Ticket).filter(Ticket.closed_by == deleted_id).update({Ticket.closed_by: None}, synchronize_session=False)
+        db.query(Thread).filter(Thread.user_id == deleted_id).update({Thread.user_id: None}, synchronize_session=False)
+        db.query(TicketActivity).filter(TicketActivity.user_id == deleted_id).update({TicketActivity.user_id: None}, synchronize_session=False)
+        db.query(UserTransferHistory).filter(UserTransferHistory.actor_id == deleted_id).update({UserTransferHistory.actor_id: None}, synchronize_session=False)
+        db.query(CannedResponse).filter(CannedResponse.created_by == deleted_id).update({CannedResponse.created_by: actor_id}, synchronize_session=False)
+        db.query(Notification).filter(Notification.user_id == deleted_id).delete(synchronize_session=False)
+        db.query(UserTransferHistory).filter(UserTransferHistory.user_id == deleted_id).delete(synchronize_session=False)
+        db.delete(target)
+
+    return {"deleted_user_id": deleted_id, "name": deleted_name, "permanent": True}
 
 
 def _find_incompatible_tickets_for_transfer(

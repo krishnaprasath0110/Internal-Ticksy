@@ -89,9 +89,9 @@ class UserService {
     }
   }
 
-  async deleteUser(userId) {
+  async deleteUser(userId, permanent = false) {
     try {
-      const response = await api.delete(`/users/${userId}`, {
+      const response = await api.delete(`/users/${userId}?permanent=${Boolean(permanent)}`, {
         headers: {
           ...getAuthHeader()
         }
