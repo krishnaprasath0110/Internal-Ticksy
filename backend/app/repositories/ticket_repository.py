@@ -386,6 +386,8 @@ def route_ticket(
     db: Session,
     agent_id: Optional[int] = None,
     team_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    category_provided: bool = False,
     reason: Optional[str] = None,
     actor_user_id: Optional[int] = None,
     reopen_if_closed: bool = False,
@@ -421,6 +423,25 @@ def route_ticket(
                 detail="Selected course/program does not belong to target department",
             )
 
+    cat_obj = None
+    if category_id is not None:
+        cat_obj = db.query(Category).filter(Category.id == category_id).first()
+        if not cat_obj:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected category not found")
+        if cat_obj.department_id is not None and cat_obj.department_id != department_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected category does not belong to target department",
+            )
+        next_category_id = cat_obj.id
+    elif category_provided:
+        next_category_id = None
+    elif ticket.department_id != department_id and ticket.category_id is not None:
+        existing_cat = db.query(Category).filter(Category.id == ticket.category_id).first()
+        next_category_id = None if (existing_cat and existing_cat.department_id != department_id) else ticket.category_id
+    else:
+        next_category_id = ticket.category_id
+
     agent = None
     if agent_id is not None:
         agent = db.query(User).filter(User.id == agent_id, User.is_active == True).first()
@@ -439,13 +460,14 @@ def route_ticket(
         if resolved_team_id is None and agent.team_id is not None:
             resolved_team_id = agent.team_id
 
-    old_snapshot = f"stage={ticket.routing_stage},dept={ticket.department_id},agent={ticket.assigned_to}"
+    old_snapshot = f"stage={ticket.routing_stage},dept={ticket.department_id},cat={ticket.category_id},agent={ticket.assigned_to}"
     next_stage = "assigned" if agent is not None else "departmental"
-    new_snapshot = f"stage={next_stage},dept={department_id},agent={agent.id if agent else None}"
+    new_snapshot = f"stage={next_stage},dept={department_id},cat={next_category_id},agent={agent.id if agent else None}"
 
     with transactional(db):
         ticket.department_id = department_id
         ticket.team_id = resolved_team_id
+        ticket.category_id = next_category_id
         ticket.assigned_to = agent.id if agent else None
         ticket.routing_stage = next_stage
         ticket.updated_at = datetime.now(timezone.utc)
@@ -466,10 +488,11 @@ def route_ticket(
         action_name = "ROUTED_TO_AGENT" if agent else "ROUTED_TO_DEPARTMENT"
         _log_activity(db, ticket.id, actor_user_id, action_name, old_snapshot, new_snapshot)
 
+        cat_suffix = f" ({cat_obj.name})" if cat_obj else ""
         if agent:
-            summary = f"Ticket routed to {dept.name} and assigned to {agent.name}"
+            summary = f"Ticket routed to {dept.name}{cat_suffix} and assigned to {agent.name}"
         else:
-            summary = f"Ticket routed to {dept.name} Department Queue (unassigned)"
+            summary = f"Ticket routed to {dept.name}{cat_suffix} Department Queue (unassigned)"
         if reason and reason.strip():
             summary += f". Note: {reason.strip()}"
         db.add(Thread(
@@ -738,6 +761,29 @@ def update_ticket_issue_classification(
     return get_ticket_by_id(ticket_id, db)
 
 
+def _parse_date_bound(raw: Optional[str], is_end: bool = False) -> Optional[datetime]:
+    """Parse YYYY-MM-DD or ISO-8601 datetime string into a UTC-aware datetime bound."""
+    if not raw or not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val:
+        return None
+    try:
+        if len(val) == 10 and val[4] == "-" and val[7] == "-":
+            base = datetime.strptime(val, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            if is_end:
+                return base.replace(hour=23, minute=59, second=59, microsecond=999999)
+            return base
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
 def _apply_common_filters(
     query,
     department_id: Optional[int] = None,
@@ -756,6 +802,8 @@ def _apply_common_filters(
     include_archived: Optional[bool] = False,
     archived_only: Optional[bool] = False,
     search: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     db: Optional[Session] = None,
 ):
     if archived_only:
@@ -789,7 +837,16 @@ def _apply_common_filters(
 
     if status_name:
         status_list = [s.strip().lower() for s in status_name.split(",") if s.strip()]
-        query = query.join(Status, Ticket.status_id == Status.id).filter(func.lower(Status.name).in_(status_list))
+        has_breached = "breached" in status_list
+        real_statuses = [s for s in status_list if s != "breached"]
+        if has_breached and not real_statuses:
+            query = query.filter(Ticket.is_delayed == True)
+        elif has_breached and real_statuses:
+            query = query.join(Status, Ticket.status_id == Status.id).filter(
+                or_(Ticket.is_delayed == True, func.lower(Status.name).in_(real_statuses))
+            )
+        elif real_statuses:
+            query = query.join(Status, Ticket.status_id == Status.id).filter(func.lower(Status.name).in_(real_statuses))
 
     if delayed and delayed.lower() == "true":
         query = query.filter(Ticket.is_delayed == True)
@@ -804,6 +861,13 @@ def _apply_common_filters(
                 Ticket.sender_name.ilike(pattern),
             )
         )
+
+    start_dt = _parse_date_bound(start_date, is_end=False)
+    end_dt = _parse_date_bound(end_date, is_end=True)
+    if start_dt is not None:
+        query = query.filter(Ticket.created_at >= start_dt)
+    if end_dt is not None:
+        query = query.filter(Ticket.created_at <= end_dt)
 
     now = datetime.now(timezone.utc)
     if ageing:
@@ -966,6 +1030,8 @@ def get_filtered_tickets_paginated(
     status: Optional[str] = None,
     delayed: Optional[str] = None,
     search: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
     **kwargs
@@ -989,6 +1055,8 @@ def get_filtered_tickets_paginated(
         include_archived=include_archived,
         archived_only=archived_only,
         search=search,
+        start_date=start_date,
+        end_date=end_date,
         db=db,
     )
     total = query.count()
@@ -1061,6 +1129,8 @@ def get_tickets_by_agent_categories_paginated(
     status: Optional[str] = None,
     delayed: Optional[str] = None,
     search: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     scope: Optional[str] = "all",
     **kwargs
 ) -> Dict:
@@ -1095,6 +1165,8 @@ def get_tickets_by_agent_categories_paginated(
         include_archived=include_archived,
         archived_only=(archived_only or scope == "archived"),
         search=search,
+        start_date=start_date,
+        end_date=end_date,
         db=db,
     )
     total = query.count()

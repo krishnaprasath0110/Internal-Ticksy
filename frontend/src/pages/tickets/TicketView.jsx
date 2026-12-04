@@ -155,6 +155,7 @@ const TicketView = () => {
   const [reassignState, setReassignState] = useState({
     departmentId: '',
     teamId: '',
+    categoryId: '',
     agentId: '',
   });
   const [showReassignConfirm, setShowReassignConfirm] = useState(false);
@@ -315,6 +316,7 @@ const TicketView = () => {
       setReassignState({
         departmentId: targetDept,
         teamId: ticket.team_id || '',
+        categoryId: ticket.category_id || ticket.category?.id || '',
         agentId: ticket.assigned_to?.id || '',
       });
       setRoutingMode(ticket.assigned_to?.id ? 'agent' : 'queue');
@@ -441,8 +443,13 @@ const TicketView = () => {
     handleReassignmentChange('departmentId', departmentId);
   };
 
-  const handleCategorySelect = async (categoryId) => {
-    handleReassignmentChange('teamId', categoryId);
+  const handleTeamSelect = (teamId) => {
+    handleReassignmentChange('teamId', teamId);
+  };
+
+  const handleCategorySelect = (categoryId) => {
+    setSelectedCategory(categoryId ? parseInt(categoryId, 10) : null);
+    handleReassignmentChange('categoryId', categoryId);
   };
 
   const handleAgentSelect = (agentId) => {
@@ -455,7 +462,9 @@ const TicketView = () => {
     const newState = { ...reassignState, [field]: value };
     if (field === 'departmentId') {
       newState.teamId = '';
+      newState.categoryId = '';
       newState.agentId = '';
+      setSelectedCategory(null);
       setSelectedAgent(null);
       if (value) {
         fetchDepartmentRoutingOptions(value);
@@ -511,6 +520,7 @@ const TicketView = () => {
         department_id: parseInt(reassignState.departmentId, 10),
         agent_id: routingMode === 'agent' && reassignState.agentId ? parseInt(reassignState.agentId, 10) : null,
         team_id: reassignState.teamId ? parseInt(reassignState.teamId, 10) : null,
+        category_id: reassignState.categoryId ? parseInt(reassignState.categoryId, 10) : null,
         reason: reassignmentComment.trim() || null,
         reopen: shouldReopen,
       });
@@ -1258,12 +1268,38 @@ const TicketView = () => {
                         </Select>
                       </FormControl>
 
+                      {filteredCategories.length > 0 && (
+                        <FormControl fullWidth size="small" className="mt-1">
+                          <label id="reassign-category-label" className="text-xs font-medium text-gray-500">
+                            Category (Optional)
+                          </label>
+                          <Select
+                            labelId="reassign-category-label"
+                            value={reassignState.categoryId || ''}
+                            onChange={(e) => handleCategorySelect(e.target.value)}
+                            disabled={reassigning}
+                            displayEmpty
+                            className="mt-1"
+                            sx={{ fontSize: '0.75rem' }}
+                          >
+                            <MenuItem value="" sx={{ fontSize: '0.75rem' }}>
+                              <em>All / Unspecified Category</em>
+                            </MenuItem>
+                            {filteredCategories.map((cat) => (
+                              <MenuItem key={cat.id} value={cat.id} sx={{ fontSize: '0.75rem' }}>
+                                {cat.name}
+                              </MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                      )}
+
                       {teams.length > 0 && (
                         <FormControl fullWidth size="small" className="mt-1">
                           <label className="text-xs font-medium text-gray-500">Course / Program (Optional)</label>
                           <Select
                             value={reassignState.teamId || ''}
-                            onChange={(e) => handleCategorySelect(e.target.value)}
+                            onChange={(e) => handleTeamSelect(e.target.value)}
                             disabled={reassigning}
                             className="mt-1"
                             sx={{ fontSize: '0.75rem' }}
@@ -1335,8 +1371,8 @@ const TicketView = () => {
                         </h3>
                         <p className="text-gray-600 mb-4 text-sm">
                           {routingMode === 'agent'
-                            ? <>Route ticket to <strong>{departments.find(d => String(d.id) === String(reassignState.departmentId))?.name}</strong> and assign to <strong>{selectedAgent?.name}</strong>?</>
-                            : <>Route ticket to <strong>{departments.find(d => String(d.id) === String(reassignState.departmentId))?.name}</strong> Department Unassigned Queue?</>
+                            ? <>Route ticket to <strong>{departments.find(d => String(d.id) === String(reassignState.departmentId))?.name}</strong>{reassignState.categoryId ? <> (<strong>{filteredCategories.find(c => String(c.id) === String(reassignState.categoryId))?.name}</strong>)</> : null} and assign to <strong>{selectedAgent?.name}</strong>?</>
+                            : <>Route ticket to <strong>{departments.find(d => String(d.id) === String(reassignState.departmentId))?.name}</strong>{reassignState.categoryId ? <> (<strong>{filteredCategories.find(c => String(c.id) === String(reassignState.categoryId))?.name}</strong>)</> : null} Department Unassigned Queue?</>
                           }
                         </p>
                         <div className="mb-4">
@@ -1393,6 +1429,13 @@ const TicketView = () => {
                           </button>
                         </div>
                       </div>
+                    </div>
+                  )}
+
+                  {ticket?.category?.name && (
+                    <div>
+                      <label className="text-xs font-medium text-gray-500 mb-1 block uppercase">Category</label>
+                      <p className="text-sm text-gray-900">{ticket.category.name}</p>
                     </div>
                   )}
 

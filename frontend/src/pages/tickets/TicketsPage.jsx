@@ -17,6 +17,45 @@ import {
   isGeneralManager,
 } from '../../utils/roles';
 
+const formatLocalDateYmd = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const resolvePresetDateBounds = (preset) => {
+  const now = new Date();
+  const todayStr = formatLocalDateYmd(now);
+  if (preset === 'today') {
+    return { startDate: todayStr, endDate: todayStr };
+  }
+  if (preset === 'week') {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 7);
+    return { startDate: formatLocalDateYmd(start), endDate: todayStr };
+  }
+  if (preset === 'month') {
+    const start = new Date(now);
+    start.setMonth(start.getMonth() - 1);
+    return { startDate: formatLocalDateYmd(start), endDate: todayStr };
+  }
+  return { startDate: '', endDate: '' };
+};
+
+const toUtcDayBoundIso = (dateStr, isEnd = false) => {
+  if (!dateStr) return '';
+  const str = String(dateStr).trim();
+  if (str.includes('T')) return str;
+  const parts = str.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return str;
+  const [y, m, d] = parts;
+  const dt = isEnd
+    ? new Date(y, m - 1, d, 23, 59, 59, 999)
+    : new Date(y, m - 1, d, 0, 0, 0, 0);
+  return dt.toISOString();
+};
+
 const TicketsPage = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -56,6 +95,7 @@ const TicketsPage = () => {
   const [universityFilter, setUniversityFilter] = useState('');
   const [startDateFilter, setStartDateFilter] = useState('');
   const [endDateFilter, setEndDateFilter] = useState('');
+  const [dateRangeFilter, setDateRangeFilter] = useState('all');
   const [ticketScope, setTicketScope] = useState(() => {
     const p = new URLSearchParams(window.location.search).get('scope');
     return ['initial_triage', 'department_queue', 'assigned_to_me', 'all', 'archived'].includes(p) ? p : 'all';
@@ -155,8 +195,9 @@ const TicketsPage = () => {
     const batchParam = params.get('batch_id') || params.get('batch');
     const programParam = params.get('program_id') || params.get('program');
     const universityParam = params.get('university_id') || params.get('university');
-    const startDateParam = params.get('start_date');
-    const endDateParam = params.get('end_date');
+    const startDateParam = params.get('start_date') || params.get('custom_start_date');
+    const endDateParam = params.get('end_date') || params.get('custom_end_date');
+    const dateRangeParam = params.get('date_range');
     const scopeParam = params.get('scope');
 
     if (scopeParam && ['initial_triage', 'department_queue', 'assigned_to_me', 'all', 'archived'].includes(scopeParam)) {
@@ -175,8 +216,20 @@ const TicketsPage = () => {
     setProgramFilter(programParam || '');
     setUniversityFilter(universityParam || '');
     setAgentIdFilter(agentIdParam || '');
-    setStartDateFilter(startDateParam || '');
-    setEndDateFilter(endDateParam || '');
+    if (startDateParam || endDateParam) {
+      setStartDateFilter(startDateParam || '');
+      setEndDateFilter(endDateParam || '');
+      setDateRangeFilter(dateRangeParam || 'custom');
+    } else if (dateRangeParam && ['today', 'week', 'month'].includes(dateRangeParam)) {
+      const bounds = resolvePresetDateBounds(dateRangeParam);
+      setStartDateFilter(bounds.startDate);
+      setEndDateFilter(bounds.endDate);
+      setDateRangeFilter(dateRangeParam);
+    } else {
+      setStartDateFilter('');
+      setEndDateFilter('');
+      setDateRangeFilter('all');
+    }
     setFrtBucketFilter(frtBucketParam || '');
     setClosureSlaFilter(closureSlaParam || '');
 
@@ -316,8 +369,8 @@ const TicketsPage = () => {
       if (batchFilter) params.batch_id = batchFilter;
       if (programFilter) params.program_id = programFilter;
       if (universityFilter) params.university_id = universityFilter;
-      if (startDateFilter) params.start_date = startDateFilter;
-      if (endDateFilter) params.end_date = endDateFilter;
+      if (startDateFilter) params.start_date = toUtcDayBoundIso(startDateFilter, false);
+      if (endDateFilter) params.end_date = toUtcDayBoundIso(endDateFilter, true);
 
       const data = await ticketService.getTicketsPaginated(params);
       setTickets(data.tickets || []);
@@ -384,13 +437,14 @@ const TicketsPage = () => {
   };
 
   const handleTicketListFilterChange = (filterObj) => {
-    const { department, category, batch, program, university, agent_id, start_date, end_date } = filterObj;
+    const { department, category, batch, program, university, agent_id, start_date, end_date, date_range } = filterObj;
     if (department !== undefined) setDepartmentFilter(department);
     if (category !== undefined) setCategoryFilter(category);
     if (batch !== undefined) setBatchFilter(batch);
     if (program !== undefined) setProgramFilter(program);
     if (university !== undefined) setUniversityFilter(university);
     if (agent_id !== undefined) setAgentIdFilter(agent_id);
+    if (date_range !== undefined) setDateRangeFilter(date_range || 'all');
     if (start_date !== undefined) setStartDateFilter(start_date);
     if (end_date !== undefined) setEndDateFilter(end_date);
     setCurrentPage(1);
@@ -534,6 +588,9 @@ const TicketsPage = () => {
                 syncedBatchFilter={batchFilter}
                 syncedProgramFilter={programFilter}
                 syncedUniversityFilter={universityFilter}
+                syncedDateRangeFilter={dateRangeFilter}
+                syncedStartDateFilter={startDateFilter}
+                syncedEndDateFilter={endDateFilter}
                 statusFilterValue={statusFilter}
                 delayedFilterValue={delayedFilter}
                 searchValue={searchQuery}
@@ -543,7 +600,7 @@ const TicketsPage = () => {
                 onPriorityFilterChange={(v) => { handlePriorityFilterChange(v); resetPage(); }}
                 onStatusFilterChange={(v) => { handleStatusFilterChange(v); resetPage(); }}
                 onDelayedFilterChange={(v) => { handleDelayedFilterChange(v); resetPage(); }}
-                onClearAllFilters={() => { clearAllFilters(); setSearchQuery(''); setDepartmentFilter(''); setCategoryFilter(''); setBatchFilter(''); setProgramFilter(''); setUniversityFilter(''); setAgentIdFilter(''); setStartDateFilter(''); setEndDateFilter(''); resetPage(); }}
+                onClearAllFilters={() => { clearAllFilters(); setSearchQuery(''); setDepartmentFilter(''); setCategoryFilter(''); setBatchFilter(''); setProgramFilter(''); setUniversityFilter(''); setAgentIdFilter(''); setDateRangeFilter('all'); setStartDateFilter(''); setEndDateFilter(''); resetPage(); }}
                 serverPagination={{
                   currentPage,
                   totalPages,

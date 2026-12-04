@@ -178,6 +178,9 @@ const TicketList = ({
   syncedBatchFilter = '',
   syncedProgramFilter = '',
   syncedUniversityFilter = '',
+  syncedDateRangeFilter = 'all',
+  syncedStartDateFilter = '',
+  syncedEndDateFilter = '',
   statusFilterValue = '',
   delayedFilterValue = '',
   searchValue = '',
@@ -265,6 +268,9 @@ const TicketList = ({
       program: syncedProgramFilter || '',
       university: syncedUniversityFilter || '',
       assigned_to: agentIdFilter || '',
+      date_range: syncedDateRangeFilter || ((syncedStartDateFilter || syncedEndDateFilter) ? 'custom' : 'all'),
+      custom_start_date: (syncedDateRangeFilter === 'custom' || (!syncedDateRangeFilter && (syncedStartDateFilter || syncedEndDateFilter))) ? (syncedStartDateFilter || '') : '',
+      custom_end_date: (syncedDateRangeFilter === 'custom' || (!syncedDateRangeFilter && (syncedStartDateFilter || syncedEndDateFilter))) ? (syncedEndDateFilter || '') : '',
     }));
   }, [
     serverPagination,
@@ -274,6 +280,9 @@ const TicketList = ({
     syncedProgramFilter,
     syncedUniversityFilter,
     agentIdFilter,
+    syncedDateRangeFilter,
+    syncedStartDateFilter,
+    syncedEndDateFilter,
   ]);
 
   const mergedAgentOptions = useMemo(() => {
@@ -423,11 +432,19 @@ const TicketList = ({
     { label: 'Custom Range', value: 'custom' }
   ];
 
+  const formatLocalDate = (d) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
   const handleFilterChange = (field, value) => {
     setFilters(prev => ({
       ...prev,
       [field]: value,
       ...(field === 'department' ? { category: '' } : {}),
+      ...(field === 'date_range' && value !== 'custom' ? { custom_start_date: '', custom_end_date: '' } : {}),
     }));
     
     // Update URL parameters (canonical *_id keys match TicketsPage URL restore)
@@ -439,6 +456,8 @@ const TicketList = ({
       university: 'university_id',
       department: 'department_id',
       category: 'category_id',
+      custom_start_date: 'start_date',
+      custom_end_date: 'end_date',
     };
     const urlField = urlFieldMap[field] || field;
     const legacyKeys = {
@@ -447,6 +466,8 @@ const TicketList = ({
       university_id: ['university'],
       department_id: ['department'],
       category_id: ['category'],
+      start_date: ['custom_start_date'],
+      end_date: ['custom_end_date'],
     };
     if (value && value !== 'all') {
       params.set(urlField, value);
@@ -459,7 +480,14 @@ const TicketList = ({
       params.delete('category_id');
       params.delete('category');
     }
-    window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+    if (field === 'date_range' && value !== 'custom') {
+      params.delete('start_date');
+      params.delete('end_date');
+      params.delete('custom_start_date');
+      params.delete('custom_end_date');
+    }
+    const nextSearch = params.toString();
+    window.history.replaceState({}, '', nextSearch ? `${window.location.pathname}?${nextSearch}` : window.location.pathname);
 
     // If server-side filtering is available, notify parent
     if (onTicketListFilterChange && serverPagination) {
@@ -478,28 +506,35 @@ const TicketList = ({
         }
         onTicketListFilterChange(updatePayload);
       }
-      // Handle date range
+      // Handle date range in local calendar timezone
       if (field === 'date_range') {
+        const now = new Date();
+        const todayStr = formatLocalDate(now);
         if (value === 'today') {
-          const today = new Date().toISOString().split('T')[0];
-          onTicketListFilterChange({ start_date: today, end_date: today });
+          onTicketListFilterChange({ date_range: 'today', start_date: todayStr, end_date: todayStr });
         } else if (value === 'week') {
-          const today = new Date();
-          const weekAgo = new Date(today.setDate(today.getDate() - 7)).toISOString().split('T')[0];
-          onTicketListFilterChange({ start_date: weekAgo, end_date: new Date().toISOString().split('T')[0] });
+          const weekStart = new Date(now);
+          weekStart.setDate(weekStart.getDate() - 7);
+          onTicketListFilterChange({ date_range: 'week', start_date: formatLocalDate(weekStart), end_date: todayStr });
         } else if (value === 'month') {
-          const today = new Date();
-          const monthAgo = new Date(today.setMonth(today.getMonth() - 1)).toISOString().split('T')[0];
-          onTicketListFilterChange({ start_date: monthAgo, end_date: new Date().toISOString().split('T')[0] });
+          const monthStart = new Date(now);
+          monthStart.setMonth(monthStart.getMonth() - 1);
+          onTicketListFilterChange({ date_range: 'month', start_date: formatLocalDate(monthStart), end_date: todayStr });
+        } else if (value === 'custom') {
+          onTicketListFilterChange({
+            date_range: 'custom',
+            start_date: filters.custom_start_date || '',
+            end_date: filters.custom_end_date || '',
+          });
         } else if (value === 'all') {
-          onTicketListFilterChange({ start_date: '', end_date: '' });
+          onTicketListFilterChange({ date_range: 'all', start_date: '', end_date: '' });
         }
       }
       if (field === 'custom_start_date') {
-        onTicketListFilterChange({ start_date: value || '' });
+        onTicketListFilterChange({ date_range: 'custom', start_date: value || '' });
       }
       if (field === 'custom_end_date') {
-        onTicketListFilterChange({ end_date: value || '' });
+        onTicketListFilterChange({ date_range: 'custom', end_date: value || '' });
       }
     }
   };
@@ -725,7 +760,7 @@ const TicketList = ({
                 <option value="in-progress">In Progress</option>
                 <option value="resolved">Resolved</option>
                 <option value="closed">Closed</option>
-                <option value="not-applicable">Not Applicable</option>
+                <option value="breached">Breached</option>
               </select>
             </div>
 
@@ -985,8 +1020,21 @@ const TicketList = ({
                   Custom Date Range: {filters.custom_start_date} - {filters.custom_end_date}
                   <button
                     onClick={() => {
-                      handleFilterChange('custom_start_date', '');
-                      handleFilterChange('custom_end_date', '');
+                      setFilters((prev) => ({
+                        ...prev,
+                        custom_start_date: '',
+                        custom_end_date: '',
+                      }));
+                      const params = new URLSearchParams(window.location.search);
+                      params.delete('start_date');
+                      params.delete('end_date');
+                      params.delete('custom_start_date');
+                      params.delete('custom_end_date');
+                      const qs = params.toString();
+                      window.history.replaceState({}, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+                      if (onTicketListFilterChange && serverPagination) {
+                        onTicketListFilterChange({ date_range: 'custom', start_date: '', end_date: '' });
+                      }
                     }}
                     className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-gray-600 hover:bg-gray-200 focus:outline-none"
                   >
@@ -1027,7 +1075,7 @@ const TicketList = ({
               )}
               {localStatusFilter && (
                 <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${isDark ? 'bg-blue-900 text-blue-300' : 'bg-indigo-100 text-indigo-800'}`}>
-                  Status: {localStatusFilter}
+                  Status: {localStatusFilter === 'breached' ? 'Breached' : localStatusFilter}
                   <button
                     onClick={() => handleStatusFilterChange('')}
                     className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-gray-600 hover:bg-gray-200 focus:outline-none"

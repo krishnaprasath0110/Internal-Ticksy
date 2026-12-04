@@ -320,6 +320,8 @@ async def get_tickets_paginated(
     status: Optional[str] = None,
     delayed: Optional[str] = None,
     search: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     include_archived: Optional[bool] = False,
     archived_only: Optional[bool] = False,
     scope: Optional[str] = "all",
@@ -345,6 +347,8 @@ async def get_tickets_paginated(
         status=status,
         delayed=delayed,
         search=search,
+        start_date=start_date,
+        end_date=end_date,
         routing_stage=routing_stage,
         page=page,
         page_size=page_size,
@@ -635,12 +639,15 @@ def route_ticket_endpoint(
             raise HTTPException(status_code=400, detail="Tickets can only be assigned to Support Agents")
 
     _ensure_reassign_scope(current_user, ticket, payload.department_id, assignee=assignee)
+    fields_set = getattr(payload, "model_fields_set", getattr(payload, "__fields_set__", set()))
     updated_ticket = ticket_repository.route_ticket(
         ticket_id=ticket_id,
         department_id=payload.department_id,
         db=db,
         agent_id=payload.agent_id,
         team_id=payload.team_id,
+        category_id=payload.category_id,
+        category_provided=("category_id" in fields_set),
         reason=payload.reason,
         actor_user_id=current_user.id,
         reopen_if_closed=bool(payload.reopen),

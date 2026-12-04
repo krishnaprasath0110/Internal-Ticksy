@@ -103,6 +103,7 @@ class TicketRouteRequest(BaseModel):
     department_id: int
     agent_id: Optional[int] = None
     team_id: Optional[int] = None
+    category_id: Optional[int] = None
     reason: Optional[str] = None
     reopen: Optional[bool] = False
 
