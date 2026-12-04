@@ -850,23 +850,6 @@ const TicketList = ({
           {/* Second Row - Additional Filters */}
           {/* <div className="grid grid-cols-1 md:grid-cols-6 gap-4"> */}
 
-            {/* Delayed Filter - Checkbox */}
-            {user.role.name !== ROLES.CANDIDATE && (
-              <div className="flex items-center ps-4 bg-neutral-primary-soft border border-default rounded-base shadow-xs">
-                <label className="flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={localDelayedFilter === 'true'}
-                    onChange={(e) => handleDelayedFilterChange(e.target.checked ? 'true' : '')}
-                    className="w-4 h-4 border border-default-medium rounded-xs bg-neutral-secondary-medium focus:ring-2 focus:ring-brand-soft"
-                  />
-                  <span className={`ml-2 text-sm ${isDark ? 'text-gray-200' : 'text-gray-700'}`}>
-                    Show Delayed Tickets
-                  </span>
-                </label>
-              </div>
-            )}
-
             {/* Resolution Time Filter */}
             {(user.role.name === ROLES.DEPARTMENT_SUPERVISOR || user.role.name === ROLES.DEPARTMENT_MANAGER || user.role.name === ROLES.ADMIN) && (
               <div>
