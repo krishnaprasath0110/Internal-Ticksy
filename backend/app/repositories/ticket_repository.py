@@ -1070,6 +1070,15 @@ def get_tickets_by_agent_categories_paginated(
 
     effective_scope = "all" if scope == "archived" else scope
     query = _apply_scope_filter(_base_ticket_query(db), agent, effective_scope)
+    if scope == "archived" or archived_only or include_archived:
+        role_name = getattr(getattr(agent, "role", None), "name", None)
+        if role_name == "department-manager":
+            # Department managers can view archived records strictly within their own department,
+            # even if they also carry the is_initial_agent routing flag.
+            if agent.department_id:
+                query = query.filter(Ticket.department_id == agent.department_id)
+            else:
+                query = query.filter(Ticket.id == -1)
     query = _apply_common_filters(
         query,
         department_id=department_id,

@@ -83,6 +83,11 @@ const TicketCard = ({ ticket, onClick }) => {
               Initial Triage
             </span>
           )}
+          {ticket.is_archived && (
+            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-200 text-slate-700">
+              Archived
+            </span>
+          )}
         </div>
       </td>
 
@@ -183,7 +188,8 @@ const TicketList = ({
   onStatusFilterChange = null,
   onDelayedFilterChange = null,
   onClearAllFilters = null,
-  serverPagination = null
+  serverPagination = null,
+  isArchivedView = false
 }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -1121,11 +1127,15 @@ const TicketList = ({
             <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
-            <h3 className={`mt-2 text-sm font-medium ${isDark ? 'text-gray-200' : 'text-gray-900'}`}>No tickets found</h3>
+            <h3 className={`mt-2 text-sm font-medium ${isDark ? 'text-gray-200' : 'text-gray-900'}`}>
+              {isArchivedView ? 'No archived tickets found' : 'No tickets found'}
+            </h3>
             <p className={`mt-1 text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-              {searchQuery || Object.values(filters).some(f => f && f !== 'all') 
-                ? 'Try adjusting your search or filters' 
-                : 'Get started by creating a new ticket'}
+              {searchQuery || Object.values(filters).some(f => f && f !== 'all')
+                ? 'Try adjusting your search or filters'
+                : isArchivedView
+                  ? 'Archived closed and resolved tickets will appear here'
+                  : 'Get started by creating a new ticket'}
             </p>
           </div>
         ) : (

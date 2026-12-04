@@ -327,6 +327,13 @@ async def get_tickets_paginated(
     page_size: int = Query(20, ge=1, le=100),
 ):
     await ticket_repository.sync_active_tickets_sla_if_due(db)
+    if (scope == "archived" or archived_only or include_archived) and not (
+        is_global_viewer(current_user) or is_dept_manager(current_user)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin, General Manager, Watcher, or Department Managers can view archived tickets",
+        )
     common_params = dict(
         resolution_time_range=resolution_time_range,
         ageing=ageing,

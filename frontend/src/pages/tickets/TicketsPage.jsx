@@ -56,7 +56,10 @@ const TicketsPage = () => {
   const [universityFilter, setUniversityFilter] = useState('');
   const [startDateFilter, setStartDateFilter] = useState('');
   const [endDateFilter, setEndDateFilter] = useState('');
-  const [ticketScope, setTicketScope] = useState('all');
+  const [ticketScope, setTicketScope] = useState(() => {
+    const p = new URLSearchParams(window.location.search).get('scope');
+    return ['initial_triage', 'department_queue', 'assigned_to_me', 'all', 'archived'].includes(p) ? p : 'all';
+  });
   // Server-side pagination state
   const [currentPage, setCurrentPage] = useState(1);
   const [totalTickets, setTotalTickets] = useState(0);
@@ -154,6 +157,11 @@ const TicketsPage = () => {
     const universityParam = params.get('university_id') || params.get('university');
     const startDateParam = params.get('start_date');
     const endDateParam = params.get('end_date');
+    const scopeParam = params.get('scope');
+
+    if (scopeParam && ['initial_triage', 'department_queue', 'assigned_to_me', 'all', 'archived'].includes(scopeParam)) {
+      setTicketScope(scopeParam);
+    }
 
     // Restore page from URL
     if (pageParam) {
@@ -392,10 +400,17 @@ const TicketsPage = () => {
 
   const isGlobal = isGlobalViewer(user);
   const isInitial = isInitialAgent(user);
+  const canViewArchived = Boolean(user && (isGlobal || isDepartmentManager(user)));
   const isResolverUser = Boolean(
     user && (isGlobal || isDepartmentManager(user) || isAgent(user))
   );
   const canCreateOrMutate = !isWatcher(user) && !isGeneralManager(user);
+
+  useEffect(() => {
+    if (user && ticketScope === 'archived' && !canViewArchived) {
+      setTicketScope('all');
+    }
+  }, [user, ticketScope, canViewArchived]);
 
   const scopeTabs = [
     ...(isGlobal || isInitial ? [{ key: 'initial_triage', label: 'Initial Triage Queue' }] : []),
@@ -406,6 +421,7 @@ const TicketsPage = () => {
       ? [{ key: 'assigned_to_me', label: 'Assigned to Me' }]
       : []),
     { key: 'all', label: isGlobal || isInitial ? 'All Organization Tickets' : 'All Accessible Tickets' },
+    ...(canViewArchived ? [{ key: 'archived', label: 'Archived Records' }] : []),
   ];
 
   const exportCsv = () => {
@@ -467,6 +483,14 @@ const TicketsPage = () => {
                     onClick={() => {
                       setTicketScope(tab.key);
                       setCurrentPage(1);
+                      const params = new URLSearchParams(window.location.search);
+                      if (tab.key && tab.key !== 'all') {
+                        params.set('scope', tab.key);
+                      } else {
+                        params.delete('scope');
+                      }
+                      const qs = params.toString();
+                      window.history.replaceState({}, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
                     }}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${ticketScope === tab.key
                         ? 'bg-indigo-600 text-white shadow-sm'
@@ -489,9 +513,19 @@ const TicketsPage = () => {
             </div>
 
             <div className="mt-2">
+              {ticketScope === 'archived' && canViewArchived && (
+                <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700 flex items-center justify-between gap-2">
+                  <span>
+                    {isGlobal
+                      ? 'Showing archived tickets across all departments. Records are never deleted and can still be opened or reassigned.'
+                      : 'Showing archived tickets for your department only. Records are never deleted and can still be opened or reassigned.'}
+                  </span>
+                </div>
+              )}
               <TicketList
                 loading={loading}
                 tickets={filteredTickets}
+                isArchivedView={ticketScope === 'archived'}
                 resolutionTimeFilter={resolutionTimeFilter}
                 priorityFilterValue={priorityFilter}
                 agentIdFilter={agentIdFilter}
@@ -518,7 +552,7 @@ const TicketsPage = () => {
                   onPageChange: setCurrentPage,
                 }}
               />
-              {!loading && filteredTickets.length === 0 && (
+              {!loading && filteredTickets.length === 0 && ticketScope !== 'archived' && (
                 <div className="bg-white rounded-none sm:rounded-lg shadow-sm overflow-hidden text-center py-12">
                   <svg className="mx-auto h-12 w-12 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />

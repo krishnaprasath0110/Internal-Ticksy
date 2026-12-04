@@ -397,7 +397,7 @@ const AdminSettingsPage = () => {
             <div>
               <h2 className="text-lg font-semibold text-gray-900">Auto-Archive Solved / Closed Tickets</h2>
               <p className="text-sm text-gray-500">
-                When <strong>OFF</strong>, closed &amp; resolved tickets stay visible in the main list. When <strong>ON</strong>, they move to <em>Archived Records</em> after the selected time — <strong>records are never deleted</strong> and can still be reopened or reassigned anytime.
+                When <strong>OFF</strong>, closed &amp; resolved tickets stay visible in the main list. When <strong>ON</strong>, they move to <Link to="/tickets?scope=archived" className="text-indigo-600 hover:underline font-medium">Archived Records</Link> after the selected time — <strong>records are never deleted</strong> and can still be reopened or reassigned anytime.
               </p>
             </div>
             <label className="inline-flex items-center gap-2 cursor-pointer flex-shrink-0">
