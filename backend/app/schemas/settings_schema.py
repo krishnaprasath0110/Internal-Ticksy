@@ -13,6 +13,7 @@ class SystemSettingsBase(BaseModel):
     sla_high_max_hours: int = Field(default=70, ge=3, le=5000)
 
     auto_escalate_priority: bool = True
+    auto_escalate_overbreached: bool = True
     auto_archive_enabled: bool = False
     auto_archive_after_hours: int = Field(default=168, ge=1, le=8760)
     notify_initial_agents_email: bool = False

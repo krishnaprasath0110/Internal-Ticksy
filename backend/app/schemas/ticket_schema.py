@@ -27,7 +27,7 @@ class TicketCreate(TicketBase):
     department_id: Optional[int] = None
     team_id: Optional[int] = None
     status_id: int = Field(default=1)
-    priority: Optional[str] = Field(default="medium")
+    priority: Optional[str] = Field(default="low")
 
     class Config:
         from_attributes = True

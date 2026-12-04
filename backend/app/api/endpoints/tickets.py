@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Form, File, UploadFile, Query
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 import mimetypes
 from sqlalchemy.orm import Session
 from app.db.session import get_db
@@ -14,7 +15,7 @@ from app.schemas.ticket_schema import (
     TicketResolveRequest,
     PaginatedTicketResponse,
 )
-from app.repositories import ticket_repository, thread_repository, user_repository
+from app.repositories import ticket_repository, thread_repository, user_repository, settings_repository
 from app.schemas.user_schema import UserResponse
 from app.core.auth import (
     get_current_user,
@@ -187,42 +188,45 @@ async def create_ticket(
         team_id=team_id,
         status_id=status_id,
     )
-    db_ticket = ticket_repository.create_ticket(ticket, current_user.id, db)
+    validated_files = await s3_service.read_and_validate_files(attachments, 'new') if attachments else []
+    db_ticket = await run_in_threadpool(ticket_repository.create_ticket, ticket, current_user.id, db)
 
-    if attachments:
-        s3_urls = await s3_service.upload_files(attachments, db_ticket['id'], 'new')
+    if validated_files:
+        s3_urls = await run_in_threadpool(s3_service.upload_validated_files, validated_files, db_ticket['id'], 'new')
         if s3_urls:
-            db_ticket = ticket_repository.update_ticket_attachments(db_ticket['id'], s3_urls, db)
+            db_ticket = await run_in_threadpool(ticket_repository.update_ticket_attachments, db_ticket['id'], s3_urls, db)
 
     if db_ticket.get("routing_stage") == "initial_triage":
-        initial_agents = ticket_repository.get_initial_group_agents(db)
-        seen = set()
-        for init_agent in initial_agents:
-            addr = (init_agent.email or "").strip().lower()
-            if not addr or addr in seen:
-                continue
-            seen.add(addr)
-            background_tasks.add_task(
-                email_service.send_ticket_assignment_email,
-                ticket_id=db_ticket["id"],
-                title=db_ticket.get("title", ""),
-                description=db_ticket.get("description", ""),
-                agent_name=init_agent.name or "Initial Agent",
-                agent_email=init_agent.email,
-                department_name="Initial Support Group",
-                sender_info=f"{current_user.name} <{current_user.email}>",
-                assigned_by=current_user.name,
-                is_queue_broadcast=True,
-            )
+        notify_enabled = bool(getattr(settings_repository.get_settings(db), "notify_initial_agents_email", False))
+        if notify_enabled:
+            initial_agents = ticket_repository.get_initial_group_agents(db)
+            seen = set()
+            for init_agent in initial_agents:
+                addr = (init_agent.email or "").strip().lower()
+                if not addr or addr in seen:
+                    continue
+                seen.add(addr)
+                background_tasks.add_task(
+                    email_service.send_ticket_assignment_email,
+                    ticket_id=db_ticket["id"],
+                    title=db_ticket.get("title", ""),
+                    description=db_ticket.get("description", ""),
+                    agent_name=init_agent.name or "Initial Agent",
+                    agent_email=init_agent.email,
+                    department_name="Initial Support Group",
+                    sender_info=f"{current_user.name} <{current_user.email}>",
+                    assigned_by=current_user.name,
+                    is_queue_broadcast=True,
+                )
     else:
-        _queue_assignment_emails(background_tasks, db_ticket, current_user.name)
+        _queue_assignment_emails(background_tasks, db_ticket, current_user.name, db=db)
 
     return db_ticket
 
 
 # READ Operations
 @router.get('/', response_model=List[TicketResponse])
-def get_my_tickets(
+async def get_my_tickets(
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
     department_id: Optional[int] = None,
@@ -239,6 +243,7 @@ def get_my_tickets(
     skip: int = Query(0, ge=0),
     limit: int = Query(500, ge=1, le=3000),
 ):
+    await ticket_repository.sync_active_tickets_sla_if_due(db)
     if agent_id:
         _ensure_agent_query_allowed(agent_id, current_user, db)
         return ticket_repository.get_tickets_by_agent_categories(
@@ -299,7 +304,7 @@ def get_my_tickets(
 
 
 @router.get('/paginated', response_model=PaginatedTicketResponse)
-def get_tickets_paginated(
+async def get_tickets_paginated(
     current_user: UserResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
     department_id: Optional[int] = None,
@@ -321,6 +326,7 @@ def get_tickets_paginated(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
+    await ticket_repository.sync_active_tickets_sla_if_due(db)
     common_params = dict(
         resolution_time_range=resolution_time_range,
         ageing=ageing,
@@ -431,24 +437,26 @@ async def create_thread(
     current_user: UserResponse = Depends(deny_watcher)
 ):
     """Create a reply thread on a ticket (blocked for read-only Watcher)."""
-    ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
+    ticket = await run_in_threadpool(ticket_repository.get_ticket_by_id, ticket_id, db)
     _ensure_ticket_access(ticket, current_user)
 
-    thread = ThreadCreate(message=message)
-    db_thread = thread_repository.create_thread(db, thread, ticket_id, current_user.id)
+    has_files = bool(attachments and any(attachment.filename for attachment in attachments))
+    validated_files = await s3_service.read_and_validate_files(attachments, 'thread') if has_files else []
 
-    if attachments and any(attachment.filename for attachment in attachments):
-        try:
-            s3_urls = await s3_service.upload_files(attachments, ticket_id, 'thread')
-            if s3_urls:
-                db_thread = thread_repository.update_thread_attachments(db_thread.id, s3_urls, db)
-        except Exception as e:
-            logging.error(f"Error uploading thread attachments: {e}")
+    thread = ThreadCreate(message=message)
+    db_thread = await run_in_threadpool(thread_repository.create_thread, db, thread, ticket_id, current_user.id)
+
+    if validated_files:
+        s3_urls = await run_in_threadpool(s3_service.upload_validated_files, validated_files, ticket_id, 'thread')
+        if s3_urls:
+            db_thread = await run_in_threadpool(thread_repository.update_thread_attachments, db_thread.id, s3_urls, db)
 
     creator = ticket.get('created_by')
     requester_email = creator.get('email') if isinstance(creator, dict) else ticket.get('sender_email')
     requester_name = creator.get('name') if isinstance(creator, dict) else (ticket.get('sender_name') or requester_email or "User")
-    if requester_email and requester_email != current_user.email:
+    msg_id = ticket.get('email_message_id')
+    msg_refs = ticket.get('email_references')
+    if requester_email and requester_email.lower() != (current_user.email or "").lower():
         background_tasks.add_task(
             email_service.send_thread_notification,
             background_tasks=background_tasks,
@@ -459,11 +467,14 @@ async def create_thread(
             recipient_name=requester_name,
             recipient_email=requester_email,
             is_agent_recipient=False,
+            email_message_id=msg_id,
+            email_references=msg_refs,
+            attachments=validated_files or None,
         )
 
     if ticket.get('assigned_to'):
         agent_email = ticket['assigned_to']['email']
-        if agent_email and agent_email != current_user.email:
+        if agent_email and agent_email.lower() != (current_user.email or "").lower():
             background_tasks.add_task(
                 email_service.send_thread_notification,
                 background_tasks=background_tasks,
@@ -474,6 +485,9 @@ async def create_thread(
                 recipient_name=ticket['assigned_to']['name'],
                 recipient_email=agent_email,
                 is_agent_recipient=True,
+                email_message_id=msg_id,
+                email_references=msg_refs,
+                attachments=validated_files or None,
             )
     elif ticket.get('department_id'):
         agents = ticket_repository.get_department_resolvers(
@@ -482,7 +496,7 @@ async def create_thread(
             team_id=ticket.get('team_id'),
         )
         for agent in agents:
-            if agent.email and agent.email != current_user.email:
+            if agent.email and agent.email.lower() != (current_user.email or "").lower():
                 background_tasks.add_task(
                     email_service.send_thread_notification,
                     background_tasks=background_tasks,
@@ -493,6 +507,9 @@ async def create_thread(
                     recipient_name=agent.name,
                     recipient_email=agent.email,
                     is_agent_recipient=True,
+                    email_message_id=msg_id,
+                    email_references=msg_refs,
+                    attachments=validated_files or None,
                 )
 
     return db_thread
@@ -529,13 +546,17 @@ def _queue_assignment_emails(
     ticket_dict: Dict,
     assigned_by_name: str,
     note: Optional[str] = None,
+    db: Optional[Session] = None,
 ) -> None:
     """
     Dispatch email notification(s) via BackgroundTasks whenever a ticket is assigned:
+    - Controlled by Admin setting `notify_initial_agents_email`.
     - Direct assignment (`assigned_to` present): notify the assigned agent.
     - Department queue routing (`assigned_to` None): notify all active resolvers in `category_agents`.
     """
     if not ticket_dict:
+        return
+    if db is not None and not bool(getattr(settings_repository.get_settings(db), "notify_initial_agents_email", False)):
         return
     assigned_to = ticket_dict.get("assigned_to")
     is_queue_broadcast = assigned_to is None
@@ -617,26 +638,66 @@ def route_ticket_endpoint(
         actor_user_id=current_user.id,
         reopen_if_closed=bool(payload.reopen),
     )
-    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name, note=payload.reason)
+    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name, note=payload.reason, db=db)
     return updated_ticket
+
+
+def _queue_status_notification(
+    background_tasks: BackgroundTasks,
+    updated_ticket: Dict,
+    closing_reason: Optional[str],
+) -> None:
+    """Send in-thread Resolved/Closed email notification to requester (and assigned agent)."""
+    status_name = ((updated_ticket.get("status") or {}).get("name") or "").strip().lower()
+    if status_name not in ("resolved", "closed"):
+        return
+    creator = updated_ticket.get("created_by")
+    requester_email = creator.get("email") if isinstance(creator, dict) else updated_ticket.get("sender_email")
+    requester_name = (
+        creator.get("name")
+        if isinstance(creator, dict)
+        else (updated_ticket.get("sender_name") or requester_email or "there")
+    )
+    assignee = updated_ticket.get("assigned_to")
+    agent_email = assignee.get("email") if isinstance(assignee, dict) else None
+    agent_name = assignee.get("name") if isinstance(assignee, dict) else None
+    if not requester_email and not agent_email:
+        return
+    background_tasks.add_task(
+        email_service.send_ticket_closed_notification,
+        background_tasks=background_tasks,
+        ticket_id=updated_ticket["id"],
+        title=updated_ticket.get("title", ""),
+        closing_reason=closing_reason or "",
+        requester_name=requester_name,
+        requester_email=requester_email,
+        agent_name=agent_name,
+        agent_email=agent_email,
+        status_label=status_name,
+        email_message_id=updated_ticket.get("email_message_id"),
+        email_references=updated_ticket.get("email_references"),
+    )
 
 
 @router.post('/{ticket_id}/resolve', response_model=TicketResponse)
 def resolve_ticket_endpoint(
     ticket_id: int,
     payload: TicketResolveRequest,
+    background_tasks: BackgroundTasks,
     current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db),
 ):
     """Stage 1 Option A or Departmental direct resolution."""
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
     _ensure_resolver_access(ticket, current_user)
-    return ticket_repository.resolve_ticket_directly(
+    updated_ticket = ticket_repository.resolve_ticket_directly(
         ticket_id=ticket_id,
         actor_user_id=current_user.id,
         db=db,
         closing_reason=payload.closing_reason,
     )
+    _queue_status_notification(background_tasks, updated_ticket, payload.closing_reason)
+    return updated_ticket
 
 
 @router.post('/{ticket_id}/claim', response_model=TicketResponse)
@@ -660,11 +721,12 @@ def assign_ticket_to_agent(
     current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db)
 ):
-    """Assign/reassign a ticket to an active agent (strictly Admin, General Manager, or own-dept Department Manager)."""
-    if current_user.role.name not in ("admin", "general-manager", "department-manager"):
+    """Assign/reassign a ticket to an active agent (Admin, General Manager, Initial Agent, or own-dept Department Manager)."""
+    is_initial = bool(getattr(current_user, "is_initial_agent", False))
+    if current_user.role.name not in ("admin", "general-manager", "department-manager") and not is_initial:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Department Managers, General Managers, and Admins can assign or reassign tickets",
+            detail="Only Department Managers, General Managers, Initial Agents, and Admins can assign or reassign tickets",
         )
 
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
@@ -690,7 +752,7 @@ def assign_ticket_to_agent(
         actor_user_id=current_user.id,
         reopen_if_closed=bool(reopen),
     )
-    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name)
+    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name, db=db)
     return updated_ticket
 
 
@@ -705,11 +767,12 @@ def reassign_ticket(
     current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db)
 ):
-    """Reassign a ticket by category/department (strictly Admin, General Manager, or own-dept Department Manager)."""
-    if current_user.role.name not in ("admin", "general-manager", "department-manager"):
+    """Reassign a ticket by category/department (Admin, General Manager, Initial Agent, or own-dept Department Manager)."""
+    is_initial = bool(getattr(current_user, "is_initial_agent", False))
+    if current_user.role.name not in ("admin", "general-manager", "department-manager") and not is_initial:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Department Managers, General Managers, and Admins can reassign tickets",
+            detail="Only Department Managers, General Managers, Initial Agents, and Admins can reassign tickets",
         )
     ticket = ticket_repository.get_ticket_by_id(ticket_id, db)
     _ensure_ticket_access(ticket, current_user)
@@ -736,7 +799,7 @@ def reassign_ticket(
         actor_user_id=current_user.id,
         reopen_if_closed=bool(reopen),
     )
-    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name, note=reason)
+    _queue_assignment_emails(background_tasks, updated_ticket, current_user.name, note=reason, db=db)
     return updated_ticket
 
 
@@ -781,6 +844,7 @@ def update_ticket_status(
         db,
         closing_reason=status_update.closing_reason,
     )
+    _queue_status_notification(background_tasks, updated_ticket, status_update.closing_reason)
     return updated_ticket
 
 

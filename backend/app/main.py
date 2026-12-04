@@ -72,6 +72,7 @@ async def lifespan(app: FastAPI):
         asyncio.set_event_loop(loop)
         with SessionLocal() as db:
             try:
+                ticket_repository.update_ticket_priority_by_frt(db)
                 loop.run_until_complete(ticket_repository.check_delayed_tickets(db))
             except Exception as e:
                 logger.error(f"Error checking delayed/TAT tickets: {str(e)}")
@@ -93,8 +94,8 @@ async def lifespan(app: FastAPI):
         misfire_grace_time=300,
         executor='default'
     )
-    scheduler.add_job(priority_escalation_wrapper, 'interval', minutes=10, max_instances=1, misfire_grace_time=300, executor='default')
-    scheduler.add_job(delayed_tickets_wrapper, 'interval', minutes=15, max_instances=1, misfire_grace_time=300, executor='default')
+    scheduler.add_job(priority_escalation_wrapper, 'interval', minutes=5, max_instances=1, misfire_grace_time=300, executor='default')
+    scheduler.add_job(delayed_tickets_wrapper, 'interval', minutes=5, max_instances=1, misfire_grace_time=300, executor='default')
     scheduler.add_job(auto_archive_wrapper, 'interval', minutes=60, max_instances=1, misfire_grace_time=300, executor='default')
     logger.info(f"Multi-inbox email (every {EMAIL_PROCESSING_INTERVAL}m) + SLA/TAT/FRT schedulers started.")
 

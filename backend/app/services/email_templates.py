@@ -151,8 +151,7 @@ def get_ticket_creation_candidate_template(ticket_id: int, title: str, descripti
                 </div>
                 
                 <div class="footer">
-                    {generate_view_ticket_button(creator_email, ticket_id)}
-                    <p>Our support team will review and respond shortly.</p>
+                    <p>Our support team will review and respond to you in this email thread shortly. You can reply directly to this email if you have additional details.</p>
                     <p>Best regards,<br>Team Futurense</p>
                 </div>
             </div>
@@ -211,8 +210,7 @@ def get_thread_reply_candidate_template(ticket_id: int, title: str, sender_name:
                 </div>
                 
                 <div class="footer">
-                    {generate_view_ticket_button(recipient_email, ticket_id)}
-                    <p>If you have any further questions or require any clarification, please feel free to respond to this ticket by clicking the View Ticket button.</p>
+                    <p>If you have any further questions or require any clarification, please reply directly to this email.</p>
                     <p>Best regards,<br>Team Futurense</p>
                 </div>
             </div>
@@ -364,10 +362,61 @@ def get_tat_exceeded_template(ticket_id: int, title: str, created_at: str, tat_h
     """
     return BASE_HTML_TEMPLATE.format(content=content)
 
-def get_ticket_closed_agent_template(ticket_id: int, title: str, closing_reason: str, agent_name: str, agent_email: str) -> str:
+def get_sla_breach_escalation_template(
+    ticket_id: int,
+    title: str,
+    department_name: str,
+    assigned_agent_name: str,
+    breach_time: str,
+    manager_name: str,
+    manager_email: str,
+) -> str:
+    safe_title = html.escape(title or "")
+    safe_dept = html.escape(department_name or "Unassigned Department")
+    safe_agent = html.escape(assigned_agent_name or "Unassigned")
+    safe_breach = html.escape(str(breach_time or ""))
+    safe_mgr = html.escape(manager_name or "Department Manager")
+    content = f"""
+        <div class="card">
+            <div class="card-header" style="background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%);">
+                <div class="ticket-number">SLA OVERBREACH ESCALATION • Ticket #{ticket_id}</div>
+                <h2 class="ticket-title">{safe_title}</h2>
+            </div>
+            <div class="card-body">
+                <p>Dear {safe_mgr},</p>
+                <p>Ticket <strong>#{ticket_id}</strong> has breached its SLA threshold and has been automatically escalated to <strong>High</strong> priority.</p>
+
+                <div class="message-box" style="border-left-color: #dc2626; background: #fef2f2;">
+                    <p style="margin: 4px 0;"><strong>Ticket ID:</strong> #{ticket_id}</p>
+                    <p style="margin: 4px 0;"><strong>Subject:</strong> {safe_title}</p>
+                    <p style="margin: 4px 0;"><strong>Department:</strong> {safe_dept}</p>
+                    <p style="margin: 4px 0;"><strong>Assigned Agent:</strong> {safe_agent}</p>
+                    <p style="margin: 4px 0;"><strong>Breach Time:</strong> {safe_breach}</p>
+                </div>
+
+                <div class="footer">
+                    {generate_view_ticket_button(manager_email, ticket_id)}
+                    <p>Please review and prioritize resolution immediately.</p>
+                    <p>Best regards,<br>Team Futurense</p>
+                </div>
+            </div>
+        </div>
+    """
+    return BASE_HTML_TEMPLATE.format(content=content)
+
+def get_ticket_closed_agent_template(
+    ticket_id: int,
+    title: str,
+    closing_reason: str,
+    agent_name: str,
+    agent_email: str,
+    status_label: str = "closed",
+) -> str:
     safe_title = html.escape(title or "")
     safe_agent = html.escape(agent_name or "Agent")
-    safe_reason = html.escape(closing_reason or "").replace("\n", "<br>")
+    safe_reason = html.escape(closing_reason or "No reason provided").replace("\n", "<br>")
+    safe_status = html.escape((status_label or "closed").lower())
+    reason_heading = "Resolution Summary" if safe_status == "resolved" else "Closing Reason"
     content = f"""
         <div class="card">
             <div class="card-header">
@@ -376,10 +425,10 @@ def get_ticket_closed_agent_template(ticket_id: int, title: str, closing_reason:
             </div>
             <div class="card-body">
                 <p>Dear {safe_agent},</p>
-                <p>The ticket #{ticket_id} - "{safe_title}" has been closed.</p>
+                <p>The ticket #{ticket_id} - "{safe_title}" has been {safe_status}.</p>
                 
                 <div class="message-box">
-                    <div class="sender-name">Closing Reason</div>
+                    <div class="sender-name">{reason_heading}</div>
                     <div class="message-content">{safe_reason}</div>
                 </div>
                 
@@ -393,10 +442,19 @@ def get_ticket_closed_agent_template(ticket_id: int, title: str, closing_reason:
     """
     return BASE_HTML_TEMPLATE.format(content=content)
 
-def get_ticket_closed_requester_template(ticket_id: int, title: str, closing_reason: str, requester_name: str, requester_email: str) -> str:
+def get_ticket_closed_requester_template(
+    ticket_id: int,
+    title: str,
+    closing_reason: str,
+    requester_name: str,
+    requester_email: str,
+    status_label: str = "closed",
+) -> str:
     safe_title = html.escape(title or "")
-    safe_requester = html.escape(requester_name or "")
-    safe_reason = html.escape(closing_reason or "").replace("\n", "<br>")
+    safe_requester = html.escape(requester_name or "there")
+    safe_reason = html.escape(closing_reason or "Your inquiry has been addressed.").replace("\n", "<br>")
+    safe_status = html.escape((status_label or "closed").lower())
+    reason_heading = "Resolution Summary" if safe_status == "resolved" else "Closing Reason"
     content = f"""
         <div class="card">
             <div class="card-header">
@@ -405,16 +463,15 @@ def get_ticket_closed_requester_template(ticket_id: int, title: str, closing_rea
             </div>
             <div class="card-body">
                 <p>Dear {safe_requester},</p>
-                <p>Your ticket #{ticket_id} - "{safe_title}" has been closed.</p>
+                <p>Your ticket #{ticket_id} - "{safe_title}" has been {safe_status}.</p>
                 
                 <div class="message-box">
-                    <div class="sender-name">Closing Reason</div>
+                    <div class="sender-name">{reason_heading}</div>
                     <div class="message-content">{safe_reason}</div>
                 </div>
                 
                 <div class="footer">
-                    {generate_view_ticket_button(requester_email, ticket_id)}
-                    <p>If you need further assistance, please feel free to create a new ticket.</p>
+                    <p>If you need further assistance, please reply directly to this email.</p>
                     <p>Best regards,<br>Team Futurense</p>
                 </div>
             </div>

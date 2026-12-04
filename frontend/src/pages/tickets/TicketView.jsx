@@ -86,12 +86,19 @@ const AttachmentList = ({ attachments, isDark }) => {
 };
 
 
+const formatThreadAuthor = (thread) => {
+  if (thread.is_system) return 'System';
+  if (thread.user?.name) return thread.user.name;
+  const match = typeof thread.message === 'string' && thread.message.match(/^\[Email reply from ([^\]]+)\]/);
+  return match ? match[1] : 'External Email';
+};
+
 const ThreadItem = ({ thread, isDark }) => (
   <div className={`bg-gray-50 ${isDark ? 'bg-gray-800' : 'bg-white'} p-4 rounded-lg mb-4`}>
     <div className="flex justify-between items-start mb-2">
       <div>
         <span className={`font-medium ${isDark ? 'text-gray-100' : 'text-gray-900'}`}>
-          {thread.is_system ? 'System' : (thread.user?.name || 'Unknown')}
+          {formatThreadAuthor(thread)}
         </span>
         <span className={`text-gray-500 ${isDark ? 'text-gray-400' : 'text-gray-500'} text-sm ml-2`}>
           {thread.created_at ? new Date(thread.created_at).toLocaleString('en-US', {
@@ -338,12 +345,12 @@ const TicketView = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!newMessage.trim()) return;
+    if (!newMessage.trim() && threadAttachments.length === 0) return;
 
     setReplyLoading(true);
     try {
       const formData = new FormData();
-      formData.append('message', newMessage.trim());
+      formData.append('message', newMessage.trim() || '(Attachment)');
       
       // Check total file size and count
       if (threadAttachments.length > MAX_FILES) {
@@ -367,14 +374,15 @@ const TicketView = () => {
       await fetchThreads();
     } catch (error) {
       console.error('Error creating thread:', error);
-      setError('Failed to create thread');
+      toast.error(error.response?.data?.detail || 'Failed to send reply');
     } finally {
       setReplyLoading(false);
     }
   };
 
   const handleFileChange = (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
   
     // Check if adding these files would exceed the maximum number
     if (files.length + threadAttachments.length > MAX_FILES) {
@@ -796,7 +804,7 @@ const TicketView = () => {
             multiple
             onChange={handleFileChange}
             className="hidden"
-            accept="image/*,.pdf,.doc,.docx,.txt"
+            accept="image/*,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
           />
         </label>
         <span className={`text-sm ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -956,7 +964,7 @@ const TicketView = () => {
                     disabled={reopeningTicket}
                     className="inline-flex items-center px-3 py-1 border border-indigo-600 shadow-sm text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50"
                   >
-                    {reopeningTicket ? 'Restoring...' : 'Reopen & Restore'}
+                    {reopeningTicket ? 'Reopening...' : 'Reopen'}
                   </button>
                 )}
                 <button
@@ -1192,9 +1200,7 @@ const TicketView = () => {
                   {canReassignTickets ? (
                     <div className="flex flex-col gap-3 border-t border-gray-300 pt-3">
                       <label className="text-xs font-semibold text-[#4f46e5] block uppercase">
-                        {ticket?.routing_stage === 'initial_triage'
-                          ? 'Option B: Escalate / Route Ticket'
-                          : 'Route / Reassign Ticket'}
+                        Reassign
                       </label>
 
                       {/* Mode Selector: Option 1 (Agent) vs Option 2 (Department Unassigned Queue) */}

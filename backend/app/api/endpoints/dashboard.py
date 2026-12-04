@@ -46,7 +46,7 @@ def _program_batch_kwargs(program_id: Optional[int], batch_id: Optional[int]) ->
 
 
 @router.get("/ticket-counts", response_model=DashboardTicketCounts)
-def get_dashboard_ticket_counts(
+async def get_dashboard_ticket_counts(
     program_id: Optional[int] = Query(None),
     batch_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
@@ -58,6 +58,7 @@ def get_dashboard_ticket_counts(
     - Department Manager: their assigned department.
     - Agent: assigned / department / initial triage queue.
     """
+    await ticket_repository.sync_active_tickets_sla_if_due(db)
     pb = _program_batch_kwargs(program_id, batch_id)
     if is_global_viewer(current_user) or bool(getattr(current_user, "is_initial_agent", False)):
         return dashboard_repository.get_dashboard_ticket_counts(db, **pb)

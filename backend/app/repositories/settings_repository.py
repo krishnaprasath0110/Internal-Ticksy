@@ -28,6 +28,7 @@ def ensure_schema_ready(db: Session) -> None:
             {"name": role_name, "desc": role_desc},
         )
 
+    db.execute(text("ALTER TABLE departments ADD COLUMN IF NOT EXISTS tat_hours DOUBLE PRECISION;"))
     db.execute(text("""
         CREATE TABLE IF NOT EXISTS teams (
             id SERIAL PRIMARY KEY,
@@ -92,6 +93,7 @@ def ensure_schema_ready(db: Session) -> None:
         ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITH TIME ZONE;
     """))
+    db.execute(text("ALTER TABLE tickets ALTER COLUMN priority SET DEFAULT 'low';"))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_teams_dept ON teams(department_id);"))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_users_team ON users(team_id);"))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_users_initial ON users(is_initial_agent);"))
@@ -187,6 +189,19 @@ def ensure_schema_ready(db: Session) -> None:
         );
     """))
     db.execute(text("ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS notify_initial_agents_email BOOLEAN NOT NULL DEFAULT FALSE;"))
+    db.execute(text("ALTER TABLE system_settings ADD COLUMN IF NOT EXISTS auto_escalate_overbreached BOOLEAN NOT NULL DEFAULT TRUE;"))
+    has_breach_col = db.execute(text("""
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'tickets' AND column_name = 'sla_breach_notified_at'
+    """)).first()
+    db.execute(text("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS sla_breach_notified_at TIMESTAMP WITH TIME ZONE;"))
+    if not has_breach_col:
+        # Backfill already-delayed historical tickets once so enabling escalation doesn't email old backlog
+        db.execute(text("""
+            UPDATE tickets
+            SET sla_breach_notified_at = COALESCE(updated_at, CURRENT_TIMESTAMP)
+            WHERE is_delayed = TRUE AND sla_breach_notified_at IS NULL
+        """))
     db.execute(text("""
         CREATE TABLE IF NOT EXISTS used_password_reset_tokens (
             jti VARCHAR(128) PRIMARY KEY,
@@ -215,6 +230,8 @@ def ensure_schema_ready(db: Session) -> None:
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_department_id ON tickets(department_id);"))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_status_id ON tickets(status_id);"))
     db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_created_at_desc ON tickets(created_at DESC);"))
+    db.execute(text("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS email_conversation_id VARCHAR(512);"))
+    db.execute(text("CREATE INDEX IF NOT EXISTS idx_tickets_email_conversation_id ON tickets(email_conversation_id);"))
     db.execute(text("""
         CREATE UNIQUE INDEX IF NOT EXISTS uq_tickets_email_message_id_nonnull
         ON tickets(email_message_id)
@@ -254,6 +271,7 @@ def update_settings(db: Session, payload: SystemSettingsUpdate) -> SystemSetting
         row.sla_medium_max_hours = payload.sla_medium_max_hours
         row.sla_high_max_hours = payload.sla_high_max_hours
         row.auto_escalate_priority = payload.auto_escalate_priority
+        row.auto_escalate_overbreached = payload.auto_escalate_overbreached
         row.auto_archive_enabled = payload.auto_archive_enabled
         row.auto_archive_after_hours = payload.auto_archive_after_hours
         row.notify_initial_agents_email = payload.notify_initial_agents_email

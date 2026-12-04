@@ -83,32 +83,45 @@ const DepartmentsPage = () => {
       </div>
 
       <div className="bg-white shadow overflow-hidden sm:rounded-md">
-        <ul className="divide-y divide-gray-200">
-          {departments.map((department) => (
-            <li key={department.id} className="px-6 py-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-medium text-gray-900">{department.name}</h2>
-                  <p className="text-sm text-gray-500">{department.description}</p>
+        {departments.length === 0 ? (
+          <div className="p-8 text-center text-sm text-gray-500">
+            No departments configured yet. Click <strong>Add Department</strong> to create your first department.
+          </div>
+        ) : (
+          <ul className="divide-y divide-gray-200">
+            {departments.map((department) => (
+              <li key={department.id} className="px-6 py-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h2 className="text-lg font-medium text-gray-900">{department.name}</h2>
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {department.tat_hours
+                          ? `TAT: ${department.tat_hours}h (Med @ ${department.tat_hours}h • High/Breach @ ${department.tat_hours * 2}h)`
+                          : 'Global SLA'}
+                      </span>
+                    </div>
+                    <p className="text-sm text-gray-500">{department.description}</p>
+                  </div>
+                  <div className="flex space-x-4">
+                    <button
+                      onClick={() => handleEdit(department)}
+                      className="text-indigo-600 hover:text-indigo-900"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleDelete(department.id)}
+                      className="text-red-600 hover:text-red-900"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
-                <div className="flex space-x-4">
-                  <button
-                    onClick={() => handleEdit(department)}
-                    className="text-indigo-600 hover:text-indigo-900"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    onClick={() => handleDelete(department.id)}
-                    className="text-red-600 hover:text-red-900"
-                  >
-                    Delete
-                  </button>
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <Modal

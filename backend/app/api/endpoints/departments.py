@@ -8,7 +8,7 @@ from app.schemas.department_schema import (
     DepartmentUpdate,
     DepartmentResponse
 )
-from app.repositories import department_repository
+from app.repositories import department_repository, ticket_repository
 from app.core.auth import get_current_user, require_admin
 from app.db.models.user import User
 
@@ -41,14 +41,16 @@ def get_department(
     return department_repository.get_department(db, department_id)
 
 @router.put("/{department_id}", response_model=DepartmentResponse)
-def update_department(
+async def update_department(
     department_id: int,
     department: DepartmentUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin)
 ):
-    """Update a department (Admin only)."""
-    return department_repository.update_department(db, department_id, department)
+    """Update a department and immediately recalculate active tickets if TAT changed (Admin only)."""
+    updated = department_repository.update_department(db, department_id, department)
+    await ticket_repository.recalculate_active_tickets_sla(db, department_id=department_id)
+    return updated
 
 @router.delete("/{department_id}")
 def delete_department(

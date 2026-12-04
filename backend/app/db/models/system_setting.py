@@ -20,6 +20,8 @@ class SystemSetting(Base):
 
     # Auto-escalate priority based on SLA aging hours (never closes tickets)
     auto_escalate_priority = Column(Boolean, nullable=False, default=True)
+    # Escalate overbreached tickets via Department Manager alert email
+    auto_escalate_overbreached = Column(Boolean, nullable=False, default=True)
 
     # Auto-archive ("hide from active queue", always keeping DB records intact)
     auto_archive_enabled = Column(Boolean, nullable=False, default=False)

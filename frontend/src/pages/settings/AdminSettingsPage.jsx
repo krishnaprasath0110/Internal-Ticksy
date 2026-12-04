@@ -13,6 +13,7 @@ const AdminSettingsPage = () => {
     sla_medium_max_hours: 45,
     sla_high_max_hours: 70,
     auto_escalate_priority: true,
+    auto_escalate_overbreached: true,
     auto_archive_enabled: false,
     auto_archive_after_hours: 168,
     notify_initial_agents_email: false,
@@ -52,6 +53,7 @@ const AdminSettingsPage = () => {
         sla_medium_max_hours: data.sla_medium_max_hours,
         sla_high_max_hours: data.sla_high_max_hours,
         auto_escalate_priority: Boolean(data.auto_escalate_priority),
+        auto_escalate_overbreached: Boolean(data.auto_escalate_overbreached ?? true),
         auto_archive_enabled: Boolean(data.auto_archive_enabled),
         auto_archive_after_hours: data.auto_archive_after_hours,
         notify_initial_agents_email: Boolean(data.notify_initial_agents_email),
@@ -117,7 +119,7 @@ const AdminSettingsPage = () => {
         auto_archive_after_hours: Number(auto_archive_after_hours),
       });
       setMeta((prev) => ({ ...prev, updated_at: updated.updated_at }));
-      toast.success('System SLA & Archive settings saved');
+      toast.success('System SLA & TAT settings saved — active tickets recalculated');
     } catch (err) {
       console.error('Failed to save settings:', err);
       toast.error(err.response?.data?.detail || 'Failed to save settings');
@@ -239,6 +241,48 @@ const AdminSettingsPage = () => {
               <strong>Auto-escalate ticket priority</strong> (Low → Medium → High) as active tickets cross these hour thresholds
             </span>
           </label>
+
+          <div className="pt-3 mt-2 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-gray-900">Auto-Escalate Overbreached Tickets</p>
+              <p className="text-xs text-gray-500">
+                When <strong>ON</strong>, overbreached tickets automatically escalate to <strong>High</strong> priority and send a single breach alert email exclusively to the ticket&apos;s assigned <strong>Department Manager</strong> (unassigned tickets never email General Managers or Admins). When <strong>OFF</strong>, manager escalation emails are suppressed.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.auto_escalate_overbreached}
+              onClick={async () => {
+                const nextVal = !form.auto_escalate_overbreached;
+                const nextForm = { ...form, auto_escalate_overbreached: nextVal };
+                setForm(nextForm);
+                try {
+                  await updateSystemSettings(nextForm);
+                  toast.success(`Auto-Escalate Overbreached Tickets ${nextVal ? 'enabled' : 'disabled'}`);
+                } catch (err) {
+                  setForm((p) => ({ ...p, auto_escalate_overbreached: !nextVal }));
+                  toast.error(err?.response?.data?.detail || 'Failed to update setting');
+                }
+              }}
+              className="inline-flex items-center gap-2.5 flex-shrink-0 cursor-pointer focus:outline-none"
+            >
+              <span
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                  form.auto_escalate_overbreached ? 'bg-indigo-600' : 'bg-gray-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    form.auto_escalate_overbreached ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+              <span className="text-sm font-semibold text-gray-800">
+                {form.auto_escalate_overbreached ? 'On' : 'Off'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* First Response Time (FRT) Thresholds */}
@@ -289,37 +333,48 @@ const AdminSettingsPage = () => {
           </div>
         </div>
 
-        {/* Initial Agent Email Notifications */}
+        {/* Initial Ticket Email Notifications */}
         <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-gray-900">Initial Support Group Email Notifications</h2>
+              <h2 className="text-lg font-semibold text-gray-900">Initial Ticket Email Notifications</h2>
               <p className="text-sm text-gray-500">
-                When <strong>OFF</strong> (recommended for high ticket volume), new inbound email tickets appear in the Tickets queue without emailing Initial Support Agents. Assigned agents still receive emails when a ticket is assigned to them.
+                When <strong>OFF</strong>, newly created or assigned tickets appear normally in agent dashboards without sending initial notification emails. When <strong>ON</strong>, agents receive initial notification emails when a ticket is assigned.
               </p>
             </div>
-            <label className="inline-flex items-center gap-2 cursor-pointer flex-shrink-0">
-              <input
-                type="checkbox"
-                checked={form.notify_initial_agents_email}
-                onChange={async (e) => {
-                  const nextVal = e.target.checked;
-                  const nextForm = { ...form, notify_initial_agents_email: nextVal };
-                  setForm(nextForm);
-                  try {
-                    await updateSystemSettings(nextForm);
-                    toast.success(`Initial Support Group email notifications ${nextVal ? 'enabled' : 'disabled'}`);
-                  } catch (err) {
-                    setForm((p) => ({ ...p, notify_initial_agents_email: !nextVal }));
-                    toast.error(err?.response?.data?.detail || 'Failed to update setting');
-                  }
-                }}
-                className="h-5 w-5 text-indigo-600 rounded border-gray-300"
-              />
-              <span className="text-sm font-semibold text-gray-800">
-                {form.notify_initial_agents_email ? 'Enabled' : 'Disabled (Off)'}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.notify_initial_agents_email}
+              onClick={async () => {
+                const nextVal = !form.notify_initial_agents_email;
+                const nextForm = { ...form, notify_initial_agents_email: nextVal };
+                setForm(nextForm);
+                try {
+                  await updateSystemSettings(nextForm);
+                  toast.success(`Initial Ticket Email Notifications ${nextVal ? 'enabled' : 'disabled'}`);
+                } catch (err) {
+                  setForm((p) => ({ ...p, notify_initial_agents_email: !nextVal }));
+                  toast.error(err?.response?.data?.detail || 'Failed to update setting');
+                }
+              }}
+              className="inline-flex items-center gap-2.5 flex-shrink-0 cursor-pointer focus:outline-none"
+            >
+              <span
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                  form.notify_initial_agents_email ? 'bg-indigo-600' : 'bg-gray-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    form.notify_initial_agents_email ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
               </span>
-            </label>
+              <span className="text-sm font-semibold text-gray-800">
+                {form.notify_initial_agents_email ? 'On' : 'Off'}
+              </span>
+            </button>
           </div>
           <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between gap-3">
             <span className="text-xs text-gray-500">

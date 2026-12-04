@@ -1,8 +1,12 @@
 from fastapi_mail import FastMail, MessageSchema, ConnectionConfig
 from fastapi import BackgroundTasks
+from starlette.datastructures import Headers, UploadFile
 from email.parser import Parser
 from email.header import decode_header
 from email.utils import parseaddr, parsedate_to_datetime
+from io import BytesIO
+import mimetypes
+import os
 import imaplib
 import email
 import base64
@@ -53,9 +57,10 @@ class EmailService:
         body: str, 
         references: Optional[List[str]] = None,
         in_reply_to: Optional[str] = None,
-        html: bool = True
+        html: bool = True,
+        attachments: Optional[List[tuple]] = None,
     ):
-        """Generic method to send emails with threading support"""
+        """Generic method to send emails with threading and optional attachment support"""
         try:
             # Only set References and In-Reply-To headers if provided
             headers = {}
@@ -63,6 +68,12 @@ class EmailService:
                 headers["References"] = " ".join(references)
             if in_reply_to:
                 headers["In-Reply-To"] = in_reply_to
+
+            valid_attachments = [
+                (fname, data, ctype or mimetypes.guess_type(fname)[0] or "application/octet-stream")
+                for fname, data, ctype in (attachments or [])
+                if fname and data
+            ]
             
             if settings.SMTP_HOST == "smtp.sendgrid.net" and settings.SENDGRID_API_KEY:
                 import httpx
@@ -75,6 +86,16 @@ class EmailService:
                 }
                 if headers:
                     payload["headers"] = headers
+                if valid_attachments:
+                    payload["attachments"] = [
+                        {
+                            "content": base64.b64encode(data).decode("ascii"),
+                            "type": ctype,
+                            "filename": fname,
+                            "disposition": "attachment",
+                        }
+                        for fname, data, ctype in valid_attachments
+                    ]
 
                 async with httpx.AsyncClient(timeout=20.0) as client:
                     resp = await client.post(
@@ -89,12 +110,21 @@ class EmailService:
                 logger.info(f"Email sent via SendGrid API to {recipients} with subject: {subject}")
                 return True
 
+            fm_attachments = [
+                UploadFile(
+                    filename=fname,
+                    file=BytesIO(data),
+                    headers=Headers({"content-type": ctype}),
+                )
+                for fname, data, ctype in valid_attachments
+            ]
             message = MessageSchema(
                 subject=subject,
                 recipients=recipients,
                 body=body,
                 subtype="html" if html else "plain",
-                headers=headers
+                headers=headers,
+                attachments=fm_attachments,
             )
             
             await self.fastmail.send_message(message)
@@ -151,6 +181,42 @@ class EmailService:
                 agent_body
             )
 
+    @staticmethod
+    def _wrap_angle_brackets(msg_id: Optional[str]) -> Optional[str]:
+        val = (msg_id or "").strip()
+        if not val or val.startswith("generated-"):
+            return None
+        if not (val.startswith("<") and val.endswith(">")):
+            return f"<{val}>"
+        return val
+
+    @classmethod
+    def _build_thread_headers(
+        cls,
+        email_message_id: Optional[str] = None,
+        email_references: Optional[str] = None,
+    ) -> tuple[Optional[List[str]], Optional[str]]:
+        """Build RFC 5322 References and In-Reply-To headers so replies stay in the original email thread."""
+        refs: List[str] = []
+        for token in (email_references or "").split():
+            wrapped = cls._wrap_angle_brackets(token)
+            if wrapped and wrapped not in refs:
+                refs.append(wrapped)
+        root_id = cls._wrap_angle_brackets(email_message_id)
+        if root_id and root_id not in refs:
+            refs.append(root_id)
+        in_reply_to = refs[-1] if refs else root_id
+        return (refs or None), in_reply_to
+
+    @staticmethod
+    def _build_thread_subject(ticket_id: int, title: str, is_email_thread: bool = False) -> str:
+        """Preserve exact Re: <title> for email threads (Gmail/Outlook grouping) and [Ticket #id] for web tickets."""
+        base = re.sub(r"^(?:re:\s*)+", "", (title or "Ticket Inquiry").strip(), flags=re.IGNORECASE).strip()
+        if is_email_thread:
+            return f"Re: {base}"
+        tag = "" if f"[Ticket #{ticket_id}]" in base else f"[Ticket #{ticket_id}] "
+        return f"Re: {tag}{base}"
+
     async def send_thread_notification(
         self,
         background_tasks: BackgroundTasks,
@@ -160,11 +226,16 @@ class EmailService:
         message: str,
         recipient_name: str,
         recipient_email: str,
-        is_agent_recipient: bool
+        is_agent_recipient: bool,
+        email_message_id: Optional[str] = None,
+        email_references: Optional[str] = None,
+        attachments: Optional[List[tuple]] = None,
     ):
-        """Send thread reply notification with separate templates for agents and requesters"""
-        # Create descriptive subject line while maintaining thread
-        subject = f"""Re: [Ticket #{ticket_id}] {title} - New Reply from {sender_name}"""
+        """Send thread reply notification inside the original email thread (In-Reply-To / References)."""
+        if not recipient_email:
+            return
+        refs, in_reply_to = self._build_thread_headers(email_message_id, email_references)
+        subject = self._build_thread_subject(ticket_id, title, is_email_thread=bool(in_reply_to))
         
         # Use different templates based on recipient type
         body = (
@@ -190,7 +261,10 @@ class EmailService:
             await self.send_email(
                 subject,
                 [recipient_email],
-                body
+                body,
+                references=refs,
+                in_reply_to=in_reply_to,
+                attachments=attachments,
             )
         except Exception:
             logger.exception(f"Thread notification email failed for Ticket #{ticket_id} -> {recipient_email}")
@@ -258,48 +332,52 @@ class EmailService:
         title: str,
         closing_reason: str,
         requester_name: str,
-        requester_email: str,
-        agent_name: str,
-        agent_email: str
+        requester_email: Optional[str],
+        agent_name: Optional[str] = None,
+        agent_email: Optional[str] = None,
+        status_label: str = "closed",
+        email_message_id: Optional[str] = None,
+        email_references: Optional[str] = None,
     ):
-        """Send notifications when a ticket is closed to both requester and agent"""
-        # Create subject line for requester
-        requester_subject = f"""[Ticket #{ticket_id}] {title} - Ticket Closed"""
-        
-        # Use ticket closed template for requester
-        requester_body = email_templates.get_ticket_closed_requester_template(
-            ticket_id=ticket_id,
-            title=title,
-            closing_reason=closing_reason,
-            requester_name=requester_name,
-            requester_email=requester_email
-        )
-        
-        # Send email to requester
-        await self.send_email(
-            requester_subject,
-            [requester_email],
-            requester_body
-        )
-            
-        # Create subject line for agent
-        agent_subject = f"""[Ticket #{ticket_id}] {title} - Ticket Closed"""
-        
-        # Use ticket closed template for agent
-        agent_body = email_templates.get_ticket_closed_agent_template(
-            ticket_id=ticket_id,
-            title=title,
-            closing_reason=closing_reason,
-            agent_name=agent_name,
-            agent_email=agent_email
-        )
-        
-        # Send email to agent
-        await self.send_email(
-            agent_subject,
-            [agent_email],
-            agent_body
-        )
+        """Send notifications when a ticket is resolved or closed to requester (in-thread) and assigned agent."""
+        refs, in_reply_to = self._build_thread_headers(email_message_id, email_references)
+        label_clean = (status_label or "closed").strip().lower()
+        status_title = "Resolved" if label_clean == "resolved" else "Closed"
+        base_subject = self._build_thread_subject(ticket_id, title, is_email_thread=bool(in_reply_to))
+        subject = base_subject if in_reply_to else f"[Ticket #{ticket_id}] {title} - Ticket {status_title}"
+
+        if requester_email:
+            requester_body = email_templates.get_ticket_closed_requester_template(
+                ticket_id=ticket_id,
+                title=title,
+                closing_reason=closing_reason,
+                requester_name=requester_name or "there",
+                requester_email=requester_email,
+                status_label=label_clean,
+            )
+            await self.send_email(
+                subject,
+                [requester_email],
+                requester_body,
+                references=refs,
+                in_reply_to=in_reply_to,
+            )
+
+        if agent_email and agent_email != requester_email:
+            agent_subject = f"[Ticket #{ticket_id}] {title} - Ticket {status_title}"
+            agent_body = email_templates.get_ticket_closed_agent_template(
+                ticket_id=ticket_id,
+                title=title,
+                closing_reason=closing_reason,
+                agent_name=agent_name or "Agent",
+                agent_email=agent_email,
+                status_label=label_clean,
+            )
+            await self.send_email(
+                agent_subject,
+                [agent_email],
+                agent_body,
+            )
 
     async def send_tat_exceeded_notification(
         self,
@@ -324,10 +402,92 @@ class EmailService:
             recipients,
             body
         )
-        
-        
+
+    async def send_sla_breach_escalation_email(
+        self,
+        ticket_id: int,
+        title: str,
+        department_name: str,
+        assigned_agent_name: str,
+        breach_time: str,
+        manager_name: str,
+        manager_emails: List[str],
+    ) -> bool:
+        """Send SLA overbreach escalation alert email to Department Manager(s)."""
+        recipients = [e.strip() for e in (manager_emails or []) if e and e.strip()]
+        if not recipients:
+            return False
+        subject = f"[SLA BREACH] Ticket #{ticket_id} - \"{title}\" Escalated to High Priority"
+        body = email_templates.get_sla_breach_escalation_template(
+            ticket_id=ticket_id,
+            title=title,
+            department_name=department_name,
+            assigned_agent_name=assigned_agent_name,
+            breach_time=breach_time,
+            manager_name=manager_name,
+            manager_email=recipients[0],
+        )
+        return await self.send_email(subject, recipients, body)
+
+    _EXTERNAL_BANNER_PHRASE_PATTERNS = [
+        re.compile(
+            r"(?:(?:\[)?(?:CAUTION|EXTERNAL(?:\s+EMAIL)?|WARNING)\s*[:\-\]]\s*)?"
+            r"This\s+(?:email|message)\s+originated\s+from\s+outside(?:\s+of)?\s+the\s+organization\.\s*"
+            r"Do\s+not\s+click\s+links\s+or\s+open\s+attachments\s+unless\s+you\s+recognize\s+the\s+sender\s+and\s+know\s+the\s+content\s+is\s+safe\.?",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(?:(?:\[)?(?:CAUTION|EXTERNAL(?:\s+EMAIL)?|WARNING)\s*[:\-\]]\s*)?"
+            r"This\s+(?:email|message)\s+came\s+from\s+outside(?:\s+of)?\s+(?:the|our)\s+organization\.\s*"
+            r"Do\s+not\s+click\s+links\s+or\s+open\s+attachments\s+unless\s+you\s+recognize\s+the\s+sender\s+and\s+know\s+the\s+content\s+is\s+safe\.?",
+            re.IGNORECASE,
+        ),
+    ]
+
+    _EXTERNAL_BANNER_HTML_CONTAINER_PATTERN = re.compile(
+        r"<(table|div|p|td|tr)\b[^>]*>(?:(?!</\1>).)*?"
+        r"This\s+(?:email|message)\s+(?:originated|came)\s+from\s+outside(?:\s+of)?\s+(?:the|our)\s+organization\.\s*"
+        r"Do\s+not\s+click\s+links\s+or\s+open\s+attachments\s+unless\s+you\s+recognize\s+the\s+sender\s+and\s+know\s+the\s+content\s+is\s+safe\.?"
+        r"(?:(?!</\1>).)*?</\1>",
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    @classmethod
+    def _strip_external_security_html(cls, html_text: str) -> str:
+        """Remove HTML external-sender warning containers whose text is only the boilerplate disclaimer."""
+        if not html_text:
+            return ""
+        cleaned = html_text
+        for _ in range(3):
+            def _replace_if_disclaimer_only(match: re.Match) -> str:
+                block_html = match.group(0)
+                inner_text = html.unescape(re.sub(r"<[^>]+>", " ", block_html))
+                inner_text = re.sub(r"[\s\xa0]+", " ", inner_text).strip()
+                remainder = cls._strip_external_security_banners(inner_text).strip(" -|:\t\r\n")
+                return " " if not remainder else block_html
+
+            updated = cls._EXTERNAL_BANNER_HTML_CONTAINER_PATTERN.sub(_replace_if_disclaimer_only, cleaned)
+            if updated == cleaned:
+                break
+            cleaned = updated
+        return cleaned
+
+    @classmethod
+    def _strip_external_security_banners(cls, text: str) -> str:
+        """Strip exact organization external-sender disclaimer banners while preserving legitimate 'caution' text."""
+        if not text:
+            return ""
+        cleaned = text.replace("\xa0", " ")
+        for pattern in cls._EXTERNAL_BANNER_PHRASE_PATTERNS:
+            cleaned = pattern.sub(" ", cleaned)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        cleaned = re.sub(r" *\n *", "\n", cleaned)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        return cleaned.strip()
+
     def _clean_reply(self, content: str) -> str:
         """Clean up email reply by removing quoted text and signatures"""
+        content = self._strip_external_security_banners(content or "")
         # Remove quoted text (lines starting with >)
         # Remove quoted text (lines starting with >)
         lines = content.split('\n')
@@ -465,7 +625,9 @@ class EmailService:
                     raw_text = text
                     break
                 if ctype == "text/html" and not html_fallback:
-                    html_fallback = re.sub(r"<[^>]+>", " ", text)
+                    cleaned_html = EmailService._strip_external_security_html(text)
+                    html_fallback = html.unescape(re.sub(r"<[^>]+>", " ", cleaned_html))
+                    html_fallback = EmailService._strip_external_security_banners(html_fallback)
             if not raw_text:
                 raw_text = html_fallback
         else:
@@ -475,7 +637,64 @@ class EmailService:
                 raw_text = payload.decode(charset, errors="ignore")
             else:
                 raw_text = str(msg.get_payload() or "")
+        raw_text = EmailService._strip_external_security_banners(raw_text)
         return raw_text.strip()
+
+    _INLINE_SIGNATURE_ICON_RE = re.compile(
+        r"^(?:outlook-|spacer|pixel|logo|icon|banner|signature|fb|facebook|linkedin|twitter|instagram|youtube|whatsapp|image\d{3,}).*\.(?:png|jpe?g|gif|bmp|ico|webp)$",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _is_inline_signature_icon(
+        cls,
+        is_inline: bool,
+        filename: str,
+        size: int,
+        content_type: Optional[str],
+    ) -> bool:
+        """Ignore inline email signature icons / tracking pixels while keeping real attachments."""
+        if not is_inline:
+            return False
+        ctype = (content_type or "").lower()
+        is_image = ctype.startswith("image/") or os.path.splitext(filename or "")[1].lower() in {
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
+        }
+        if not is_image:
+            return False
+        if size < 25 * 1024:
+            return True
+        if size < 100 * 1024 and cls._INLINE_SIGNATURE_ICON_RE.match((filename or "").strip()):
+            return True
+        return False
+
+    @classmethod
+    def _extract_email_attachments(cls, msg) -> List[tuple]:
+        """Extract real file attachments from MIME email parts as (filename, bytes, content_type)."""
+        if not msg or not msg.is_multipart():
+            return []
+        regular_files: List[tuple] = []
+        inline_files: List[tuple] = []
+        for part in msg.walk():
+            if part.get_content_maintype() == "multipart":
+                continue
+            disp = str(part.get("Content-Disposition") or "").lower()
+            raw_filename = part.get_filename()
+            filename = cls._decode_mime_header(raw_filename) if raw_filename else ""
+            if not filename:
+                continue
+            payload = part.get_payload(decode=True)
+            if not payload:
+                continue
+            ctype = (part.get_content_type() or "").lower() or None
+            is_inline = disp.startswith("inline") or (bool(part.get("Content-ID")) and "attachment" not in disp)
+            if cls._is_inline_signature_icon(is_inline, filename, len(payload), ctype):
+                continue
+            if is_inline:
+                inline_files.append((filename, payload, ctype))
+            else:
+                regular_files.append((filename, payload, ctype))
+        return regular_files + inline_files
 
     @staticmethod
     def _clean_message_id(raw_id: Optional[str], fallback_seed: str = "") -> str:
@@ -487,10 +706,26 @@ class EmailService:
         return val[:510]
 
     @staticmethod
-    def _find_reply_ticket(db, subject: str, references: str, in_reply_to: str) -> Optional[Ticket]:
+    def _find_reply_ticket(
+        db,
+        subject: str,
+        references: str,
+        in_reply_to: str,
+        conversation_id: Optional[str] = None,
+    ) -> Optional[Ticket]:
         ticket_id_match = re.search(r"\[Ticket #(\d+)\]", subject or "")
         if ticket_id_match:
             t = db.query(Ticket).filter(Ticket.id == int(ticket_id_match.group(1))).first()
+            if t:
+                return t
+
+        if conversation_id:
+            t = (
+                db.query(Ticket)
+                .filter(Ticket.email_conversation_id == conversation_id)
+                .order_by(Ticket.id.desc())
+                .first()
+            )
             if t:
                 return t
 
@@ -527,6 +762,7 @@ class EmailService:
         message_id: Optional[str] = None,
         in_reply_to: Optional[str] = None,
         references: Optional[str] = None,
+        conversation_id: Optional[str] = None,
         received_at: Optional[datetime] = None,
         raw_attachments: Optional[List[tuple]] = None,
         background_tasks: Optional[BackgroundTasks] = None,
@@ -540,7 +776,8 @@ class EmailService:
             return {"action": "skipped_empty_sender"}
 
         clean_subject = (subject or "").strip() or "Email Inquiry"
-        clean_body = self._clean_reply(body or "") or "(No message body)"
+        raw_body_stripped = self._strip_external_security_banners(body or "")
+        clean_body = self._clean_reply(raw_body_stripped) or ("(Attachment)" if raw_attachments else "(No message body)")
         clean_msg_id = self._clean_message_id(
             message_id,
             fallback_seed=f"{norm_sender}|{clean_subject}|{received_at or ''}|{clean_body[:200]}",
@@ -558,9 +795,25 @@ class EmailService:
             .first()
         )
 
-        # Check reply threading
-        reply_ticket = self._find_reply_ticket(db, clean_subject, references or "", in_reply_to or "")
+        # Check reply threading (Ticket tag -> Graph conversationId -> In-Reply-To/References)
+        reply_ticket = self._find_reply_ticket(
+            db,
+            clean_subject,
+            references or "",
+            in_reply_to or "",
+            conversation_id=conversation_id,
+        )
         if reply_ticket:
+            if conversation_id and not getattr(reply_ticket, "email_conversation_id", None):
+                reply_ticket.email_conversation_id = conversation_id
+            wrapped_latest = self._wrap_angle_brackets(clean_msg_id)
+            if wrapped_latest:
+                existing_refs = [r for r in (reply_ticket.email_references or "").split() if r]
+                if wrapped_latest not in existing_refs:
+                    existing_refs.append(wrapped_latest)
+                reply_ticket.email_references = " ".join(existing_refs[-20:])
+            reply_ticket.updated_at = datetime.now(timezone.utc)
+
             sender_label = (sender_name or "").strip()
             msg_text = clean_body
             if not sender_user:
@@ -593,6 +846,27 @@ class EmailService:
                     title=f"New reply on Ticket #{reply_ticket.id}",
                     message=f"Email reply received from {sender_label or norm_sender}",
                 ))
+            elif reply_ticket.routing_stage == "initial_triage":
+                init_agents = db.query(User).filter(User.is_active == True, User.is_initial_agent == True).all()
+                for ag in init_agents:
+                    db.add(Notification(
+                        user_id=ag.id,
+                        ticket_id=reply_ticket.id,
+                        title=f"New reply on Ticket #{reply_ticket.id}",
+                        message=f"Email reply received from {sender_label or norm_sender}",
+                    ))
+            elif reply_ticket.department_id:
+                dept_users = db.query(User).filter(
+                    User.is_active == True,
+                    User.department_id == reply_ticket.department_id,
+                ).all()
+                for ag in dept_users:
+                    db.add(Notification(
+                        user_id=ag.id,
+                        ticket_id=reply_ticket.id,
+                        title=f"New reply on Ticket #{reply_ticket.id}",
+                        message=f"Email reply received from {sender_label or norm_sender}",
+                    ))
             db.commit()
             return {"action": "reply_added", "ticket_id": reply_ticket.id}
 
@@ -610,12 +884,13 @@ class EmailService:
             team_id=None,
             category_id=None,
             status_id=open_status.id if open_status else 1,
-            priority="medium",
+            priority="low",
             routing_stage="initial_triage",
             source_email_account_id=source_account_id,
             sender_email=norm_sender,
             sender_name=(sender_name or "").strip() or None,
             email_message_id=clean_msg_id,
+            email_conversation_id=conversation_id or None,
             email_references=references or None,
             email_received_at=received_at or datetime.now(timezone.utc),
         )
@@ -869,20 +1144,26 @@ class EmailService:
         msg_id: str,
     ) -> List[tuple]:
         """Download file attachments for a Graph message as (filename, bytes, content_type)."""
-        att_url = f"https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{msg_id}/attachments"
+        att_url: Optional[str] = f"https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{msg_id}/attachments"
+        items: List[Dict[str, Any]] = []
+        pages = 0
         try:
-            resp = await client.get(att_url, headers=headers)
-            resp.raise_for_status()
-            items = resp.json().get("value", [])
+            while att_url and pages < 10:
+                pages += 1
+                resp = await client.get(att_url, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                items.extend(data.get("value", []))
+                att_url = data.get("@odata.nextLink")
         except Exception as exc:
             logger.warning(f"Failed to fetch Graph attachments for message {msg_id}: {exc}")
-            return []
+            if not items:
+                return []
 
-        raw_files: List[tuple] = []
+        regular_files: List[tuple] = []
+        inline_files: List[tuple] = []
         for item in items:
             if item.get("@odata.type") != "#microsoft.graph.fileAttachment":
-                continue
-            if item.get("isInline") and (item.get("size") or 0) < 1024:
                 continue
             b64 = item.get("contentBytes")
             name = item.get("name")
@@ -890,10 +1171,19 @@ class EmailService:
                 continue
             try:
                 raw_bytes = base64.b64decode(b64)
-                raw_files.append((name, raw_bytes, item.get("contentType")))
             except Exception as exc:
                 logger.warning(f"Failed to decode attachment '{name}' on message {msg_id}: {exc}")
-        return raw_files
+                continue
+            is_inline = bool(item.get("isInline"))
+            size = int(item.get("size") or len(raw_bytes))
+            ctype = item.get("contentType")
+            if self._is_inline_signature_icon(is_inline, name, size, ctype):
+                continue
+            if is_inline:
+                inline_files.append((name, raw_bytes, ctype))
+            else:
+                regular_files.append((name, raw_bytes, ctype))
+        return regular_files + inline_files
 
     async def _poll_graph_mailbox(self, background_tasks: Optional[BackgroundTasks] = None):
         """Fetch new emails read-only (Mail.Read) from Microsoft 365 mailboxes via Graph API."""
@@ -916,7 +1206,7 @@ class EmailService:
                 next_url = (
                     f"https://graph.microsoft.com/v1.0/users/{mailbox}/mailFolders/inbox/messages"
                     f"?$filter=receivedDateTime ge {since_iso}&$top=50&$orderby=receivedDateTime asc"
-                    "&$select=id,subject,body,from,internetMessageId,receivedDateTime,hasAttachments"
+                    "&$select=id,subject,body,uniqueBody,bodyPreview,from,internetMessageId,internetMessageHeaders,conversationId,receivedDateTime,hasAttachments"
                 )
                 pages = 0
                 while next_url and pages < 10:
@@ -957,12 +1247,19 @@ class EmailService:
                         from_info = (msg.get("from") or {}).get("emailAddress") or {}
                         sender_email = (from_info.get("address") or "").strip()
                         sender_name = (from_info.get("name") or "").strip()
-                        body_obj = msg.get("body") or {}
+                        body_obj = msg.get("uniqueBody") or msg.get("body") or {}
                         body_content = body_obj.get("content") or ""
+                        if not body_content.strip() and msg.get("body"):
+                            body_obj = msg.get("body") or {}
+                            body_content = body_obj.get("content") or ""
                         if body_obj.get("contentType", "").lower() == "html":
+                            body_content = self._strip_external_security_html(body_content)
                             body_content = re.sub(r"<[^>]+>", " ", body_content)
                             body_content = html.unescape(body_content)
                             body_content = re.sub(r"\s+", " ", body_content).strip()
+                        body_content = self._strip_external_security_banners(body_content)
+                        if not body_content and msg.get("bodyPreview"):
+                            body_content = self._strip_external_security_banners(msg.get("bodyPreview") or "")
 
                         if not sender_email or sender_email.lower() in mailbox_set:
                             with SessionLocal() as db:
@@ -971,6 +1268,10 @@ class EmailService:
                             continue
 
                         raw_attachments = await self._fetch_graph_attachments(client, headers, mailbox, msg_id)
+                        hdr_map = {
+                            (h.get("name") or "").lower(): (h.get("value") or "")
+                            for h in (msg.get("internetMessageHeaders") or [])
+                        }
 
                         with SessionLocal() as db:
                             await self.ingest_parsed_email(
@@ -982,6 +1283,10 @@ class EmailService:
                                 subject=subject,
                                 body=body_content,
                                 message_id=internet_msg_id,
+                                in_reply_to=hdr_map.get("in-reply-to") or None,
+                                references=hdr_map.get("references") or None,
+                                conversation_id=msg.get("conversationId") or None,
+                                received_at=received_dt,
                                 raw_attachments=raw_attachments,
                                 background_tasks=background_tasks,
                             )
@@ -1039,6 +1344,7 @@ class EmailService:
                     sender_name, sender_email = parseaddr(msg.get("from", ""))
                     sender_name = self._decode_mime_header(sender_name)
                     body = self._extract_email_body(msg)
+                    raw_attachments = self._extract_email_attachments(msg)
 
                     received_at = None
                     raw_date = msg.get("Date")
@@ -1062,6 +1368,7 @@ class EmailService:
                             in_reply_to=msg.get("In-Reply-To"),
                             references=msg.get("References"),
                             received_at=received_at,
+                            raw_attachments=raw_attachments,
                             background_tasks=background_tasks,
                         )
                     mail.store(num, "+FLAGS", "\\Seen")

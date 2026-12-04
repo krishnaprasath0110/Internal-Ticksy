@@ -808,7 +808,7 @@ const DashboardPage = () => {
                                   </Box>
                                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
                                     <Chip
-                                      label={(t.priority || 'medium').toUpperCase()}
+                                      label={(t.priority || 'low').toUpperCase()}
                                       size="small"
                                       color={t.priority === 'high' ? 'error' : t.priority === 'low' ? 'success' : 'warning'}
                                       variant="outlined"
@@ -838,15 +838,9 @@ const DashboardPage = () => {
                     bgcolor: isDarkMode ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.01)',
                     borderRadius: 1
                   }}>
-                    <Typography variant="body1" color="text.secondary" sx={{ mb: 2 }}>
-                      Select an agent to view their metrics
+                    <Typography variant="body1" color="text.secondary">
+                      Select an agent from the left list to view their metrics
                     </Typography>
-                    <Chip
-                      label="Select an Agent"
-                      color="primary"
-                      variant="outlined"
-                      sx={{ cursor: 'pointer' }}
-                    />
                   </Box>
                 )}
               </Box>

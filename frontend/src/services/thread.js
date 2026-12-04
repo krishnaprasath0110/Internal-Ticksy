@@ -4,7 +4,7 @@ export const createThread = async (ticketId, formData) => {
   try {
     const response = await api.post(`/tickets/${ticketId}/threads`, formData, {
       headers: {
-        'Content-Type': 'multipart/form-data',
+        'Content-Type': undefined,
       },
     });
     return response.data;

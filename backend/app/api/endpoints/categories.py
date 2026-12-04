@@ -8,7 +8,7 @@ from app.schemas.category_schema import (
     CategoryUpdate,
     CategoryResponse
 )
-from app.repositories import category_repository
+from app.repositories import category_repository, ticket_repository
 from app.core.auth import get_current_user, require_admin
 from app.db.models.user import User
 from app.db.models.role import Role
@@ -58,13 +58,13 @@ def get_category(
     return db_category
 
 @router.put("/{category_id}", response_model=CategoryResponse)
-def update_category(
+async def update_category(
     category_id: int,
     category: CategoryUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin)
 ):
-    """Update a category (Admin only)."""
+    """Update a category and immediately recalculate active tickets if TAT changed (Admin only)."""
     db_category = category_repository.get_category(db, category_id)
     if db_category is None:
         raise HTTPException(
@@ -84,6 +84,7 @@ def update_category(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No valid update data provided"
         )
+    await ticket_repository.recalculate_active_tickets_sla(db, category_id=category_id)
     return updated_category
 
 @router.delete("/{category_id}")

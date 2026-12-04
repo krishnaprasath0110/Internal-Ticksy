@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from typing import Dict
 
@@ -23,6 +24,7 @@ def _serialize_settings(row, include_mail_meta: bool = False) -> SystemSettingsR
         sla_medium_max_hours=row.sla_medium_max_hours,
         sla_high_max_hours=row.sla_high_max_hours,
         auto_escalate_priority=bool(row.auto_escalate_priority),
+        auto_escalate_overbreached=bool(getattr(row, "auto_escalate_overbreached", True)),
         auto_archive_enabled=bool(row.auto_archive_enabled),
         auto_archive_after_hours=row.auto_archive_after_hours,
         notify_initial_agents_email=bool(getattr(row, "notify_initial_agents_email", False)),
@@ -44,13 +46,14 @@ def get_system_settings(
 
 
 @router.put("/", response_model=SystemSettingsResponse)
-def update_system_settings(
+async def update_system_settings(
     payload: SystemSettingsUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    """Update SLA/FRT thresholds, priority auto-escalation, and archive policy (Admin only)."""
+    """Update SLA/FRT thresholds, priority auto-escalation, and archive policy, and recalculate active tickets."""
     row = settings_repository.update_settings(db, payload)
+    await ticket_repository.recalculate_active_tickets_sla(db)
     return _serialize_settings(row, include_mail_meta=True)
 
 
@@ -60,9 +63,9 @@ async def run_maintenance_now(
     current_user: User = Depends(require_admin),
 ):
     """Admin action to immediately evaluate SLA/TAT/FRT escalation, overdue flags, and auto-archive."""
-    escalated = ticket_repository.update_ticket_priority_by_frt(db)
+    escalated = await run_in_threadpool(ticket_repository.update_ticket_priority_by_frt, db)
     delayed = await ticket_repository.check_delayed_tickets(db)
-    archived = ticket_repository.archive_resolved_tickets(db)
+    archived = await run_in_threadpool(ticket_repository.archive_resolved_tickets, db)
     return {
         "escalated_count": len(escalated),
         "delayed_count": len(delayed),

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request, BackgroundTasks
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session, joinedload
 from app.core.auth import create_access_token, get_current_user
 from app.core.rate_limit import login_rate_limiter, reset_rate_limiter
@@ -15,7 +15,7 @@ from app.db.models.user import User
 from app.services.email_service import email_service
 from app.services import email_templates
 import logging
-from jose import jwt, JWTError
+from jose import jwt, JWTError, ExpiredSignatureError
 from urllib.parse import urlencode
 from fastapi.responses import RedirectResponse
 
@@ -28,7 +28,7 @@ MOODLE_ISSUER = settings.MOODLE_ISSUER
 FRONTEND_URL = settings.FRONTEND_URL
 
 @router.get("/me", response_model=UserResponse)
-async def get_current_user_info(current_user = Depends(get_current_user)):
+def get_current_user_info(current_user = Depends(get_current_user)):
     """
     Get information about the currently logged in user.
     This endpoint can be used to:
@@ -43,9 +43,10 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
     """
     Login with JSON body for API clients
     """
-    login_rate_limiter.check(request, "login", login_data.email)
+    norm_email = (login_data.email or "").strip().lower()
+    login_rate_limiter.check(request, "login", norm_email)
     # Authenticate user with department information loaded
-    user = db.query(User).filter(User.email == login_data.email).options(
+    user = db.query(User).filter(func.lower(User.email) == norm_email).options(
         joinedload(User.role),
         joinedload(User.department)
     ).first()
@@ -109,9 +110,10 @@ def login_form(request: Request, form_data: OAuth2PasswordRequestForm = Depends(
     Login with form data for Swagger UI
     Use username field for email
     """
-    login_rate_limiter.check(request, "login_form", form_data.username)
+    norm_email = (form_data.username or "").strip().lower()
+    login_rate_limiter.check(request, "login_form", norm_email)
     # Authenticate user with department information loaded
-    user = db.query(User).filter(User.email == form_data.username).options(
+    user = db.query(User).filter(func.lower(User.email) == norm_email).options(
         joinedload(User.role),
         joinedload(User.department)
     ).first()
@@ -162,18 +164,25 @@ def login_form(request: Request, form_data: OAuth2PasswordRequestForm = Depends(
             "name": user.name,
             "role": user.role.name,
             "department_id": user.department_id,
+            "team_id": user.team_id,
+            "is_initial_agent": bool(getattr(user, "is_initial_agent", False)),
             "user_departments": departments
         }
     }
 
 @router.get("/moodle/sso")
-async def moodle_sso(
+def moodle_sso(
     token: str,
     db: Session = Depends(get_db)
 ):
     """
-    Handle SSO from Moodle. Expects a JWT token containing user information.
+    Handle SSO from Moodle. Disabled automatically when MOODLE_SECRET_KEY is unset or a mock placeholder.
     """
+    if not MOODLE_SECRET_KEY or MOODLE_SECRET_KEY.startswith("mock_"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Moodle SSO is disabled for Internal Ticksy",
+        )
     try:
         # Verify and decode the JWT token from Moodle
         payload = jwt.decode(
@@ -186,7 +195,7 @@ async def moodle_sso(
         logging.info("Payload: %s", payload)
         
         # Extract user info from payload
-        email = payload.get("email")
+        email = (payload.get("email") or "").strip().lower()
         name = payload.get("name")
         
         if not email:
@@ -199,7 +208,7 @@ async def moodle_sso(
             return RedirectResponse(url=redirect_url)
             
         # Check if user exists with all related data loaded
-        user = db.query(User).filter(User.email == email).options(
+        user = db.query(User).filter(func.lower(User.email) == email).options(
             joinedload(User.role),
             joinedload(User.department)
         ).first()
@@ -258,7 +267,7 @@ async def moodle_sso(
                 },
                 "department_id": user.department_id,
                 "team_id": user.team_id,
-                "is_delegated_admin": bool(getattr(user, "is_delegated_admin", False)),
+                "is_initial_agent": bool(getattr(user, "is_initial_agent", False)),
                 "departments": departments,
                 "categories": categories
             }
@@ -305,7 +314,7 @@ def email_auto_login(
         )
         
         # Extract user info from payload
-        email = payload.get("email")
+        email = (payload.get("email") or "").strip().lower()
         ticket_id = payload.get("ticket_id")
         
         if not email:
@@ -315,7 +324,7 @@ def email_auto_login(
             )
         
         # Get user from database
-        user = db.query(User).filter(User.email == email).options(
+        user = db.query(User).filter(func.lower(User.email) == email).options(
             joinedload(User.role),
             joinedload(User.department)
         ).first()
@@ -367,7 +376,7 @@ def email_auto_login(
                 },
                 "department_id": user.department_id,
                 "team_id": user.team_id,
-                "is_delegated_admin": bool(getattr(user, "is_delegated_admin", False)),
+                "is_initial_agent": bool(getattr(user, "is_initial_agent", False)),
                 "departments": departments,
                 "categories": categories
             },

@@ -207,8 +207,8 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
             </TableHead>
             <TableBody>
               {shownTickets.map((ticket) => {
-                const prio = (ticket.priority || 'medium').toLowerCase();
-                const prioStyle = PRIORITY_COLORS[prio] || PRIORITY_COLORS.medium;
+                const prio = (ticket.priority || 'low').toLowerCase();
+                const prioStyle = PRIORITY_COLORS[prio] || PRIORITY_COLORS.low;
                 const statusName = (ticket.status?.name || 'open').toLowerCase();
                 const stStyle = STATUS_COLORS[statusName] || STATUS_COLORS.open;
                 const senderLabel = ticket.sender_email || ticket.created_by?.email || ticket.created_by?.name || '';

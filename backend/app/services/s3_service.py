@@ -109,18 +109,19 @@ class S3Service:
                 logger.warning(f"Skipping email attachment '{filename}': {exc.detail}")
         return uploaded_files
 
-    async def upload_files(self, files: List[UploadFile] | UploadFile, ticket_id: int, folder: str = 'new') -> List[str]:
-        """
-        Validate size/extension and upload files to S3 bucket or protected local storage.
-        """
-        uploaded_files = []
+    async def read_and_validate_files(
+        self,
+        files: List[UploadFile] | UploadFile,
+        folder: str = 'new',
+    ) -> List[tuple]:
+        """Validate count/extension/size and read UploadFile bytes before DB writes."""
         files_list = [f for f in (files if isinstance(files, list) else [files]) if f and f.filename]
         if len(files_list) > MAX_FILES_PER_REQUEST:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Maximum {MAX_FILES_PER_REQUEST} files allowed per upload",
             )
-
+        validated: List[tuple] = []
         for file in files_list:
             try:
                 self._validate_file_meta(file.filename, folder)
@@ -130,13 +131,29 @@ class S3Service:
                         status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                         detail=f"File '{file.filename}' exceeds 5MB limit",
                     )
-                uploaded_files.append(
-                    self._store_bytes(content, file.filename, file.content_type, ticket_id, folder)
-                )
+                validated.append((file.filename, content, file.content_type))
             finally:
                 await file.seek(0)
+        return validated
 
-        return uploaded_files
+    def upload_validated_files(
+        self,
+        validated_files: List[tuple],
+        ticket_id: int,
+        folder: str = 'new',
+    ) -> List[str]:
+        """Persist pre-validated (filename, bytes, content_type) tuples to S3 or local storage."""
+        return [
+            self._store_bytes(content, filename, content_type, ticket_id, folder)
+            for filename, content, content_type in (validated_files or [])
+        ]
+
+    async def upload_files(self, files: List[UploadFile] | UploadFile, ticket_id: int, folder: str = 'new') -> List[str]:
+        """
+        Validate size/extension and upload files to S3 bucket or protected local storage.
+        """
+        validated = await self.read_and_validate_files(files, folder)
+        return self.upload_validated_files(validated, ticket_id, folder)
 
     def get_file_bytes(self, ticket_id: int, folder: str, filename: str) -> bytes | None:
         """Retrieve attachment bytes from local storage or private S3, validating path safety."""

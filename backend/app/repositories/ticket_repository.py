@@ -2,7 +2,9 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, and_, or_, case
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Optional
+import asyncio
 import math
+import time
 
 from app.db.session import transactional
 from app.db.models.ticket import Ticket
@@ -145,6 +147,7 @@ def format_ticket(ticket: Ticket, db: Session = None, _resolver_cache: Optional[
         "department": {
             "id": ticket.department.id,
             "name": ticket.department.name,
+            "tat_hours": getattr(ticket.department, "tat_hours", None),
         } if getattr(ticket, "department", None) else None,
         "team_id": ticket.team_id,
         "team_name": ticket.team.name if getattr(ticket, "team", None) else None,
@@ -153,6 +156,8 @@ def format_ticket(ticket: Ticket, db: Session = None, _resolver_cache: Optional[
         "sender_email": getattr(ticket, "sender_email", None),
         "sender_name": getattr(ticket, "sender_name", None),
         "email_message_id": getattr(ticket, "email_message_id", None),
+        "email_conversation_id": getattr(ticket, "email_conversation_id", None),
+        "email_references": getattr(ticket, "email_references", None),
         "email_received_at": getattr(ticket, "email_received_at", None),
         "category": {
             "id": ticket.category.id,
@@ -171,7 +176,7 @@ def format_ticket(ticket: Ticket, db: Session = None, _resolver_cache: Optional[
         "disposition": None,
         "is_delayed": bool(ticket.is_delayed),
         "is_archived": bool(getattr(ticket, "is_archived", False)),
-        "priority": ticket.priority or "medium",
+        "priority": ticket.priority or "low",
     }
 
 
@@ -248,7 +253,7 @@ def create_ticket(ticket: TicketCreate, current_user_id: Optional[int], db: Sess
             team_id=target_team_id,
             category_id=ticket.category_id,
             status_id=status_id,
-            priority=(ticket.priority or "medium").lower(),
+            priority=(ticket.priority or "low").lower(),
             routing_stage=routing_stage,
             is_delayed=False,
         )
@@ -1251,7 +1256,8 @@ def _frt_ticket_pairs(db: Session, current_user=None, start_date=None, end_date=
     from app.core.auth import is_global_viewer
 
     q = db.query(Ticket).filter(Ticket.is_archived == False)
-    if current_user is not None and not is_global_viewer(current_user):
+    is_initial = bool(getattr(current_user, "is_initial_agent", False)) if current_user is not None else False
+    if current_user is not None and not is_global_viewer(current_user) and not is_initial:
         dept_id = getattr(current_user, "department_id", None)
         if not dept_id:
             return [], {}
@@ -1339,55 +1345,291 @@ def get_agent_frt_metrics(db: Session, current_user=None, start_date=None, end_d
 
 
 def _effective_sla_limits(ticket: Ticket, cfg) -> tuple[float, float, float]:
-    """Return (medium_hours, high_hours, overdue_hours), tightening to Category.tat_minutes when stricter."""
+    """
+    Return (medium_hours, high_hours, overdue_hours) for progressive Low -> Medium -> High escalation:
+    - When ticket's Department sets `tat_hours` (> 0):
+      * Stage 2 (Low -> Medium) triggers after `tat_hours` (first TAT threshold)
+      * Stage 3 (Medium -> High & Overbreached) triggers after `2 * tat_hours` (next TAT window)
+    - Otherwise uses global Admin SLA settings (`sla_low_max_hours`, `sla_medium_max_hours`, `sla_high_max_hours`).
+    - Tightens to Category.tat_minutes when stricter.
+    """
+    dept_tat_hours = (
+        float(ticket.department.tat_hours)
+        if getattr(ticket, "department", None) and getattr(ticket.department, "tat_hours", None)
+        else None
+    )
+    if dept_tat_hours and dept_tat_hours > 0:
+        med_hours = dept_tat_hours
+        high_hours = dept_tat_hours * 2.0
+        overdue_hours = dept_tat_hours * 2.0
+    else:
+        med_hours = float(cfg.sla_low_max_hours)
+        high_hours = float(cfg.sla_medium_max_hours)
+        overdue_hours = float(cfg.sla_high_max_hours)
+
     cat_tat_hours = (
         ticket.category.tat_minutes / 60.0
         if getattr(ticket, "category", None) and getattr(ticket.category, "tat_minutes", None)
         else None
     )
-    if cat_tat_hours and cat_tat_hours > 0 and cat_tat_hours < cfg.sla_high_max_hours:
+    if cat_tat_hours and cat_tat_hours > 0 and cat_tat_hours < overdue_hours:
         return (
-            min(float(cfg.sla_low_max_hours), round(cat_tat_hours * 0.5, 2)),
-            min(float(cfg.sla_medium_max_hours), round(cat_tat_hours * 0.85, 2)),
+            min(med_hours, round(cat_tat_hours * 0.5, 2)),
+            min(high_hours, round(cat_tat_hours * 0.85, 2)),
             cat_tat_hours,
         )
-    return float(cfg.sla_low_max_hours), float(cfg.sla_medium_max_hours), float(cfg.sla_high_max_hours)
+    return med_hours, high_hours, overdue_hours
+
+
+async def _notify_sla_breach_managers(
+    db: Session,
+    ticket: Ticket,
+    cfg,
+    now: datetime,
+    overdue_limit: float,
+    mailer: EmailService,
+) -> bool:
+    """Send a single SLA breach alert email and notification exclusively to the ticket's assigned Department Manager(s)."""
+    if not getattr(cfg, "auto_escalate_overbreached", True) or ticket.sla_breach_notified_at is not None or not ticket.department_id:
+        return False
+
+    manager_query = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(
+            User.is_active == True,
+            User.department_id.isnot(None),
+            User.department_id == ticket.department_id,
+            func.lower(Role.name) == "department-manager",
+        )
+    )
+    if ticket.team_id is not None:
+        manager_query = manager_query.filter(
+            or_(User.team_id.is_(None), User.team_id == ticket.team_id)
+        )
+    managers = manager_query.all()
+    seen_emails = []
+    for m in managers:
+        em = (getattr(m, "email", None) or "").strip()
+        if em and em.lower() not in {x.lower() for x in seen_emails}:
+            seen_emails.append(em)
+
+    if not seen_emails:
+        return False
+
+    dept_name = ticket.department.name if getattr(ticket, "department", None) else f"Department #{ticket.department_id}"
+    agent_name = (ticket.assignee.name if getattr(ticket, "assignee", None) else None) or "Unassigned"
+    breach_time_str = now.strftime("%Y-%m-%d %H:%M:%S UTC")
+    manager_label = (managers[0].name or "Department Manager") if len(managers) == 1 else "Department Manager"
+    sent = await mailer.send_sla_breach_escalation_email(
+        ticket_id=ticket.id,
+        title=ticket.title,
+        department_name=dept_name,
+        assigned_agent_name=agent_name,
+        breach_time=breach_time_str,
+        manager_name=manager_label,
+        manager_emails=seen_emails,
+    )
+    if sent:
+        ticket.sla_breach_notified_at = now
+        _log_activity(db, ticket.id, None, "SLA_BREACH_ESCALATED", "unnotified", ", ".join(seen_emails))
+        for m in managers:
+            _create_notification(
+                db,
+                m.id,
+                ticket.id,
+                f"SLA Breach: Ticket #{ticket.id} escalated to High",
+                f"{ticket.title} ({dept_name}) exceeded {overdue_limit:g}h SLA.",
+            )
+        return True
+    return False
 
 
 async def check_delayed_tickets(db: Session, email_service: EmailService = None) -> List[Ticket]:
-    """Mark active tickets overdue if age exceeds global sla_high_max_hours or stricter Category.tat_minutes (never auto-closes)."""
+    """Mark active tickets overdue on SLA breach, escalate priority to high, and notify department managers when enabled."""
+    from app.services.email_service import email_service as default_email_service
+
     cfg = settings_repository.get_settings(db)
+    mailer = email_service or default_email_service
     now = datetime.now(timezone.utc)
+    rank = {"low": 1, "medium": 2, "high": 3, "urgent": 4}
     active_tickets = (
         db.query(Ticket)
-        .options(joinedload(Ticket.category))
+        .options(
+            joinedload(Ticket.category),
+            joinedload(Ticket.department),
+            joinedload(Ticket.assignee),
+        )
         .join(Status, Ticket.status_id == Status.id)
         .filter(
             func.lower(Status.name).in_(["open", "in-progress", "in progress"]),
-            Ticket.is_delayed == False,
+            or_(Ticket.is_delayed == False, Ticket.sla_breach_notified_at.is_(None)),
             Ticket.is_archived == False,
         )
         .all()
     )
     delayed = []
+    changed = False
     for t in active_tickets:
         created = normalize_datetime(t.created_at)
         if not created:
             continue
         _, _, overdue_limit = _effective_sla_limits(t, cfg)
         if (now - created).total_seconds() / 3600.0 > overdue_limit:
-            t.is_delayed = True
-            _log_activity(db, t.id, None, "MARKED_OVERDUE", "false", f">{overdue_limit:g}h")
-            delayed.append(t)
-    if delayed:
+            if not t.is_delayed:
+                t.is_delayed = True
+                _log_activity(db, t.id, None, "MARKED_OVERDUE", "false", f">{overdue_limit:g}h")
+                delayed.append(t)
+                changed = True
+
+            current_priority = (t.priority or "low").lower()
+            if rank.get(current_priority, 1) < rank["high"]:
+                t.priority = "high"
+                _log_activity(db, t.id, None, "PRIORITY_ESCALATED", current_priority, "high")
+                changed = True
+
+            if await _notify_sla_breach_managers(db, t, cfg, now, overdue_limit, mailer):
+                changed = True
+    if changed:
         with transactional(db):
             pass
     return delayed
 
 
+async def recalculate_active_tickets_sla(
+    db: Session,
+    category_id: Optional[int] = None,
+    department_id: Optional[int] = None,
+    email_service: EmailService = None,
+) -> Dict:
+    """
+    Immediately recalculate overdue status, priority, and Department Manager breach alerts
+    for all active (Open / In Progress) tickets after an Admin updates global SLA/TAT, Department TAT, or Category TAT.
+    Resolved and Closed tickets are left untouched.
+    """
+    global _last_sla_sync_monotonic
+    from app.services.email_service import email_service as default_email_service
+
+    cfg = settings_repository.get_settings(db)
+    mailer = email_service or default_email_service
+    now = datetime.now(timezone.utc)
+    rank = {"low": 1, "medium": 2, "high": 3, "urgent": 4}
+
+    query = (
+        db.query(Ticket)
+        .options(
+            joinedload(Ticket.category),
+            joinedload(Ticket.department),
+            joinedload(Ticket.assignee),
+        )
+        .join(Status, Ticket.status_id == Status.id)
+        .filter(
+            func.lower(Status.name).in_(["open", "in-progress", "in progress"]),
+            Ticket.is_archived == False,
+        )
+    )
+    if category_id is not None:
+        query = query.filter(Ticket.category_id == category_id)
+    if department_id is not None:
+        query = query.filter(Ticket.department_id == department_id)
+
+    active_tickets = query.all()
+    changed = False
+    delayed_count = 0
+    cleared_count = 0
+    escalated_count = 0
+    notified_count = 0
+
+    for t in active_tickets:
+        created = normalize_datetime(t.created_at)
+        if not created:
+            continue
+        age_hours = (now - created).total_seconds() / 3600.0
+        med_hours, high_hours, overdue_limit = _effective_sla_limits(t, cfg)
+        current_prio = (t.priority or "low").lower()
+
+        if age_hours > overdue_limit:
+            if not t.is_delayed:
+                t.is_delayed = True
+                _log_activity(db, t.id, None, "MARKED_OVERDUE", "false", f">{overdue_limit:g}h")
+                delayed_count += 1
+                changed = True
+
+            if rank.get(current_prio, 1) < rank["high"]:
+                t.priority = "high"
+                _log_activity(db, t.id, None, "PRIORITY_ESCALATED", current_prio, "high")
+                escalated_count += 1
+                changed = True
+
+            if await _notify_sla_breach_managers(db, t, cfg, now, overdue_limit, mailer):
+                notified_count += 1
+                changed = True
+        else:
+            if t.is_delayed:
+                t.is_delayed = False
+                t.sla_breach_notified_at = None
+                _log_activity(db, t.id, None, "OVERDUE_CLEARED", "true", f"<={overdue_limit:g}h")
+                cleared_count += 1
+                changed = True
+
+            if cfg.auto_escalate_priority:
+                if age_hours > high_hours:
+                    target = "high"
+                elif age_hours > med_hours:
+                    target = "medium"
+                else:
+                    target = "low"
+                if rank.get(target, 1) > rank.get(current_prio, 1):
+                    t.priority = target
+                    _log_activity(db, t.id, None, "PRIORITY_AUTO_ESCALATED", current_prio, target)
+                    escalated_count += 1
+                    changed = True
+
+    if changed:
+        with transactional(db):
+            pass
+    _last_sla_sync_monotonic = time.monotonic()
+
+    return {
+        "recalculated_count": len(active_tickets),
+        "delayed_count": delayed_count,
+        "cleared_count": cleared_count,
+        "escalated_count": escalated_count,
+        "notified_count": notified_count,
+    }
+
+
+_last_sla_sync_monotonic: float = 0.0
+_sla_sync_lock: Optional[asyncio.Lock] = None
+
+
+async def sync_active_tickets_sla_if_due(
+    db: Session,
+    min_interval_seconds: int = 15,
+    force: bool = False,
+) -> None:
+    """
+    Keep active Open / In Progress ticket priorities (Low -> Medium -> High) and breach alerts
+    up to date on login / dashboard refresh, throttled to prevent redundant concurrent DB scans.
+    """
+    global _last_sla_sync_monotonic, _sla_sync_lock
+    now_mono = time.monotonic()
+    if not force and (now_mono - _last_sla_sync_monotonic) < min_interval_seconds:
+        return
+    if _sla_sync_lock is None:
+        _sla_sync_lock = asyncio.Lock()
+    async with _sla_sync_lock:
+        if not force and (time.monotonic() - _last_sla_sync_monotonic) < min_interval_seconds:
+            return
+        update_ticket_priority_by_frt(db)
+        await check_delayed_tickets(db)
+        _last_sla_sync_monotonic = time.monotonic()
+
+
 def update_ticket_priority_by_frt(db: Session) -> List[Dict]:
     """
-    Auto-escalate active ticket priority based on Admin SLA aging hours or stricter Category.tat_minutes.
+    Auto-escalate active ticket priority (Low -> Medium -> High) based on Department TAT,
+    global Admin SLA aging hours, or stricter Category.tat_minutes.
     Never auto-closes tickets.
     """
     cfg = settings_repository.get_settings(db)
@@ -1397,7 +1639,7 @@ def update_ticket_priority_by_frt(db: Session) -> List[Dict]:
     now = datetime.now(timezone.utc)
     active_tickets = (
         db.query(Ticket)
-        .options(joinedload(Ticket.category))
+        .options(joinedload(Ticket.category), joinedload(Ticket.department))
         .join(Status, Ticket.status_id == Status.id)
         .filter(
             func.lower(Status.name).in_(["open", "in-progress", "in progress"]),
