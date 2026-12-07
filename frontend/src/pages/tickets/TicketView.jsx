@@ -265,6 +265,62 @@ const TicketView = () => {
     fetchData();
   }, [id]);
 
+  // Silently poll for incoming student email replies & ticket updates every 15s (and on tab focus)
+  useEffect(() => {
+    if (!id) return;
+    let isMounted = true;
+
+    const silentRefresh = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const [latestTicket, latestThreads] = await Promise.all([
+          ticketService.getTicketById(id),
+          getThreadsByTicket(id),
+        ]);
+        if (!isMounted) return;
+        if (Array.isArray(latestThreads)) {
+          setThreads((prev) => {
+            if (
+              prev.length === latestThreads.length &&
+              prev[prev.length - 1]?.id === latestThreads[latestThreads.length - 1]?.id
+            ) {
+              return prev;
+            }
+            return latestThreads;
+          });
+        }
+        if (latestTicket) {
+          setTicket((prev) => {
+            if (
+              prev &&
+              prev.updated_at === latestTicket.updated_at &&
+              prev.status?.id === latestTicket.status?.id &&
+              prev.priority === latestTicket.priority &&
+              prev.assigned_to?.id === latestTicket.assigned_to?.id
+            ) {
+              return prev;
+            }
+            return latestTicket;
+          });
+        }
+      } catch (_) {
+        // Silent background refresh: ignore transient errors
+      }
+    };
+
+    const intervalId = setInterval(silentRefresh, 15000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) silentRefresh();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      isMounted = false;
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [id]);
+
   const fetchCategories = async () => {
     try {
       const data = await getCategories();

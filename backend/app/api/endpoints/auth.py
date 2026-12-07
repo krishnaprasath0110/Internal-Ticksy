@@ -313,6 +313,13 @@ def email_auto_login(
             algorithms=[settings.ALGORITHM]
         )
         
+        # Verify token purpose so password-reset tokens cannot be reused for login
+        if payload.get("sub") != "email_login":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token type"
+            )
+
         # Extract user info from payload
         email = (payload.get("email") or "").strip().lower()
         ticket_id = payload.get("ticket_id")

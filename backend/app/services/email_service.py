@@ -1308,7 +1308,7 @@ class EmailService:
         mail = None
         inbox_selected = False
         try:
-            mail = imaplib.IMAP4_SSL(host, port) if use_ssl else imaplib.IMAP4(host, port)
+            mail = imaplib.IMAP4_SSL(host, port, timeout=30) if use_ssl else imaplib.IMAP4(host, port, timeout=30)
             mail.login(username, password)
             status_code, _ = mail.select("INBOX")
             if status_code != "OK":
@@ -1393,8 +1393,13 @@ class EmailService:
                 try:
                     if getattr(mail, "state", None) in ("AUTH", "SELECTED"):
                         mail.logout()
+                    else:
+                        mail.shutdown()
                 except Exception:
-                    pass
+                    try:
+                        mail.shutdown()
+                    except Exception:
+                        pass
 
     async def notify_ticket_participants(self, db, ticket_id, message, sender_email):
         participants = db.query(User).join(Thread).filter(Thread.ticket_id == ticket_id).all()

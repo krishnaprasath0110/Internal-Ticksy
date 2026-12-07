@@ -32,11 +32,6 @@ const PrivateRoute = ({ children, requireAdmin }) => {
     );
   }
 
-  const params = new URLSearchParams(window.location.search);
-  if (params.get('sso_data')) {
-    return children;
-  }
-
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }

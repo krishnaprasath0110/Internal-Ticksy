@@ -45,7 +45,8 @@ def create_email_login_token(email: str, ticket_id: int = None, expires_delta: t
     
     to_encode = {
         "exp": expire,
-        "email": email
+        "email": email,
+        "sub": "email_login",
     }
     
     # Add ticket_id to payload if provided

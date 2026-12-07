@@ -255,7 +255,7 @@ const TicketList = ({
     return () => {
       cancelled = true;
     };
-  }, [serverPagination, user.role.name]);
+  }, [serverPagination, user?.role?.name]);
 
   // Keep dropdowns and chips aligned with server-side filter state (replaceState does not update React Router)
   useEffect(() => {
@@ -575,8 +575,7 @@ const TicketList = ({
       ticket.created_by?.batch_info?.university_name?.toLowerCase().includes(searchQuery.toLowerCase());
     
     const matchesStatus = !filters.status || 
-      (ticket.status?.name === filters.status || 
-       ticket.status.name === filters.status);
+      ticket.status?.name === filters.status;
     const matchesCategory = !filters.category || 
       (ticket.category?.id === parseInt(filters.category));
     const matchesAssignedTo = !filters.assigned_to || 
@@ -809,7 +808,7 @@ const TicketList = ({
             </div>
 
             {/* Assigned To Filter */}
-            {user.role.name !== ROLES.AGENT && (
+            {user?.role?.name !== ROLES.AGENT && (
               <div>
                 <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Agent</label>
                 <select
@@ -851,7 +850,7 @@ const TicketList = ({
           {/* <div className="grid grid-cols-1 md:grid-cols-6 gap-4"> */}
 
             {/* Resolution Time Filter */}
-            {(user.role.name === ROLES.DEPARTMENT_SUPERVISOR || user.role.name === ROLES.DEPARTMENT_MANAGER || user.role.name === ROLES.ADMIN) && (
+            {(user?.role?.name === ROLES.DEPARTMENT_MANAGER || user?.role?.name === ROLES.ADMIN) && (
               <div>
                 <label className={`block text-xs font-medium ${isDark ? 'text-gray-400' : 'text-gray-700'} mb-1`}>Resolution Time</label>
                 <select

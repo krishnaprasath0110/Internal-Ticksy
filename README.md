@@ -458,6 +458,15 @@ Authorization: Bearer <access_token>
 
 ---
 
+## EC2 Production Runbook (Single-Instance, `<= 20` Users)
+
+- **Backend (strictly 1 worker so APScheduler jobs do not duplicate):** `./venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1`
+- **Frontend build:** `CI=false npm run build` (`frontend/src/config.js` auto-uses `/api` in production, no `sed` needed)
+- **Nginx:** Proxy `/api/` to `127.0.0.1:8000` (`proxy_set_header X-Forwarded-For $remote_addr;`) and add `try_files $uri $uri/ /index.html;` so SPA deep links never 404 on refresh
+- **Required `backend/.env` values:** `DATABASE_URL`, random `SECRET_KEY` (`openssl rand -hex 32`), `BACKEND_CORS_ORIGINS`, `API_URL`, `FRONTEND_URL`, and valid `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_S3_BUCKET`
+
+---
+
 ## Support & ownership
 
 Internal Futurense product. For production access (AWS, Firebase, RDS, S3), contact the platform owners. Do not commit secrets (`.env`, API keys, AWS keys) to Git.

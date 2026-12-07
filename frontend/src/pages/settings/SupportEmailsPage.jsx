@@ -3,7 +3,7 @@ import { toast } from 'react-toastify';
 import { supportEmailService } from '../../services/supportEmail';
 
 const EMPTY_FORM = {
-  label: '',
+  display_name: '',
   email_address: '',
   imap_host: 'imap.gmail.com',
   imap_port: 993,
@@ -47,7 +47,7 @@ const SupportEmailsPage = () => {
   const openEdit = (acc) => {
     setEditing(acc);
     setForm({
-      label: acc.label || '',
+      display_name: acc.display_name || '',
       email_address: acc.email_address || '',
       imap_host: acc.imap_host || 'imap.gmail.com',
       imap_port: acc.imap_port || 993,
@@ -61,7 +61,7 @@ const SupportEmailsPage = () => {
 
   const handleSave = async (e) => {
     e.preventDefault();
-    if (!form.label.trim() || !form.email_address.trim() || !form.imap_host.trim() || !form.imap_username.trim()) {
+    if (!form.display_name.trim() || !form.email_address.trim() || !form.imap_host.trim() || !form.imap_username.trim()) {
       toast.error('Please fill all required inbox fields');
       return;
     }
@@ -73,7 +73,7 @@ const SupportEmailsPage = () => {
     try {
       setSaving(true);
       const payload = {
-        label: form.label.trim(),
+        display_name: form.display_name.trim(),
         email_address: form.email_address.trim(),
         imap_host: form.imap_host.trim(),
         imap_port: parseInt(form.imap_port, 10) || 993,
@@ -183,7 +183,7 @@ const SupportEmailsPage = () => {
             <tbody className="divide-y divide-gray-200">
               {accounts.map((acc) => (
                 <tr key={acc.id}>
-                  <td className="px-5 py-4 font-semibold text-gray-900">{acc.label}</td>
+                  <td className="px-5 py-4 font-semibold text-gray-900">{acc.display_name || acc.email_address}</td>
                   <td className="px-5 py-4 text-gray-700">{acc.email_address}</td>
                   <td className="px-5 py-4 text-gray-500">
                     {acc.imap_host}:{acc.imap_port} {acc.use_ssl ? '(SSL)' : ''}
@@ -238,8 +238,8 @@ const SupportEmailsPage = () => {
                 <label className="block text-sm font-medium text-gray-700 mb-1">Inbox Label</label>
                 <input
                   type="text"
-                  value={form.label}
-                  onChange={(e) => setForm({ ...form, label: e.target.value })}
+                  value={form.display_name}
+                  onChange={(e) => setForm({ ...form, display_name: e.target.value })}
                   placeholder="e.g. Student Support Primary"
                   required
                   className="w-full px-3 py-2 border border-gray-300 rounded-md"
