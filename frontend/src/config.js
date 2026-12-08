@@ -6,4 +6,4 @@ export const API_URL =
     : '/api');
 
 // Other configuration constants can be added here
-export const APP_NAME = 'Ticksy By Futurense';
+export const APP_NAME = 'Int-Ticksy By Futurense';

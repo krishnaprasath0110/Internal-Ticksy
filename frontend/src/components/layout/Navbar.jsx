@@ -39,7 +39,7 @@ const Navbar = () => {
               <Link to="/dashboard" className="flex items-center space-x-2">
                 <div className="flex flex-col">
                   <span className='text-white font-bold text-xl sm:text-2xl group-hover:text-blue-200 transition-all duration-300'>
-                    Ticksy
+                    Int-Ticksy
                   </span> 
                   <span className="text-gray-300 text-[12px] group-hover:text-blue-100 transition-all duration-300 -mt-1">
                     By Futurense

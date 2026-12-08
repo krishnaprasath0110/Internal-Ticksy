@@ -136,7 +136,7 @@ const LoginPage = () => {
           Sign in to your account
         </h2>
         <p className={`mt-2 text-center text-sm ${isDark ? 'text-gray-300' : 'text-purple-200'}`}>
-          Welcome to <span className="font-bold">Ticksy by Futurense</span>
+          Welcome to <span className="font-bold">Int-Ticksy by Futurense</span>
         </p>
       </div>
 
