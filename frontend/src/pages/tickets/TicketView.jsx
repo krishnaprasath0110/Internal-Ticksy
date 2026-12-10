@@ -4,13 +4,9 @@ import { m } from 'framer-motion';
 import { toast } from 'react-toastify';
 import {
   ArrowLeft,
-  Paperclip,
-  Send,
   RotateCcw,
   CheckCircle2,
   ChevronDown,
-  Lock,
-  X,
   ArrowDown,
   ArrowUp,
   Clock,
@@ -21,7 +17,6 @@ import { useAuth } from '../../context/AuthContext';
 import { ticketService } from '../../services/ticket';
 import { createThread, getThreadsByTicket } from '../../services/thread';
 import { getStatus } from '../../services/status';
-import api from '../../services/api';
 import { getCategories } from '../../services/category';
 import { getDepartments } from '../../services/department';
 import { getTeams } from '../../services/team';
@@ -37,6 +32,8 @@ import {
 } from '../../utils/roles';
 import Avatar from '../../components/common/Avatar';
 import Modal from '../../components/common/Modal';
+import TicketThreadSection, { AttachmentList } from '../../components/tickets/TicketThreadSection';
+import { formatReplyMessage } from '../../utils/threadTree';
 
 const STATUS_BADGE = {
   open: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900',
@@ -44,107 +41,6 @@ const STATUS_BADGE = {
   resolved: 'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-900',
   closed: 'bg-gray-100 text-gray-700 border-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700',
   'not-applicable': 'bg-gray-100 text-gray-600 border-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:border-gray-700',
-};
-
-const AttachmentList = ({ attachments }) => {
-  const normalizeAttachments = (attachs) => {
-    if (!attachs) return [];
-    if (Array.isArray(attachs)) return attachs.filter((u) => typeof u === 'string' && u.trim());
-    if (typeof attachs === 'string') {
-      try {
-        const parsed = JSON.parse(attachs);
-        return Array.isArray(parsed) ? parsed.filter((u) => typeof u === 'string' && u.trim()) : [];
-      } catch {
-        return attachs.trim() ? [attachs] : [];
-      }
-    }
-    return [];
-  };
-
-  const urls = normalizeAttachments(attachments);
-  if (!urls.length) return null;
-
-  const handleOpenAttachment = async (e, url) => {
-    if (url.includes('/tickets/') && url.includes('/attachments/')) {
-      e.preventDefault();
-      try {
-        const idx = url.indexOf('/tickets/');
-        const relPath = url.slice(idx);
-        const res = await api.get(relPath, { responseType: 'blob' });
-        const blobUrl = window.URL.createObjectURL(res.data);
-        window.open(blobUrl, '_blank', 'noopener,noreferrer');
-        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60000);
-      } catch (err) {
-        toast.error(err.response?.data?.detail || 'Failed to download attachment');
-      }
-    }
-  };
-
-  return (
-    <div className="mt-3 flex flex-wrap gap-2">
-      {urls.map((url, index) => (
-        <a
-          key={`${url}-${index}`}
-          href={url}
-          onClick={(e) => handleOpenAttachment(e, url)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 px-2.5 py-1 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-        >
-          <Paperclip className="h-3.5 w-3.5 text-gray-400" />
-          <span className="truncate max-w-[180px]">{url.split('/').pop()}</span>
-        </a>
-      ))}
-    </div>
-  );
-};
-
-const formatThreadAuthor = (thread) => {
-  if (thread.is_system) return 'System';
-  if (thread.user?.name) return thread.user.name;
-  const match = typeof thread.message === 'string' && thread.message.match(/^\[Email reply from ([^\]]+)\]/);
-  return match ? match[1] : 'External Email';
-};
-
-const ThreadItem = ({ thread }) => {
-  const author = formatThreadAuthor(thread);
-  const formattedTime = thread.created_at
-    ? new Date(thread.created_at).toLocaleString('en-IN', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      })
-    : '';
-
-  if (thread.is_system) {
-    return (
-      <div className="flex items-center gap-2.5 py-1.5 text-xs text-gray-500 dark:text-gray-400">
-        <span className="h-1.5 w-1.5 rounded-full bg-gray-300 dark:bg-gray-600 shrink-0" />
-        <span className="flex-1">{thread.message}</span>
-        <span className="text-[11px] text-gray-400 tabular-nums shrink-0">{formattedTime}</span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="surface-card p-5">
-      <div className="flex items-center justify-between gap-3 mb-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Avatar name={author} email={thread.user?.email || ''} size="sm" />
-          <span className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate">{author}</span>
-        </div>
-        <span className="text-[11px] text-gray-400 tabular-nums shrink-0">{formattedTime}</span>
-      </div>
-      <p className="text-[13px] leading-relaxed text-gray-700 dark:text-gray-300 whitespace-pre-wrap pl-9">
-        {thread.message}
-      </p>
-      <div className="pl-9">
-        <AttachmentList attachments={thread.attachments} />
-      </div>
-    </div>
-  );
 };
 
 const TicketView = () => {
@@ -155,8 +51,6 @@ const TicketView = () => {
 
   const [ticket, setTicket] = useState(null);
   const [threads, setThreads] = useState([]);
-  const [newMessage, setNewMessage] = useState('');
-  const [threadAttachments, setThreadAttachments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [reassigning, setReassigning] = useState(false);
@@ -171,7 +65,6 @@ const TicketView = () => {
   const [pendingStatusChange, setPendingStatusChange] = useState(null);
   const [showStatusConfirm, setShowStatusConfirm] = useState(false);
   const [closingReason, setClosingReason] = useState('');
-  const [replyLoading, setReplyLoading] = useState(false);
   const [availableAgents, setAvailableAgents] = useState([]);
   const [selectedAgent, setSelectedAgent] = useState(null);
 
@@ -380,51 +273,38 @@ const TicketView = () => {
     }
   }, [ticket?.category?.id, canReassignTickets]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!newMessage.trim() && threadAttachments.length === 0) return;
+  const handleCreateReply = async ({ message, files = [], parentThread = null }) => {
+    const trimmed = (message || '').trim();
+    if (!trimmed && files.length === 0) return false;
 
-    setReplyLoading(true);
+    if (files.length > MAX_FILES) {
+      toast.error(`You can only upload up to ${MAX_FILES} files at a time`);
+      return false;
+    }
+    for (const file of files) {
+      if (file.size > MAX_FILE_SIZE) {
+        toast.error(`File ${file.name} exceeds 5MB`);
+        return false;
+      }
+    }
+
     try {
       const formData = new FormData();
-      formData.append('message', newMessage.trim() || '(Attachment)');
-      if (threadAttachments.length > MAX_FILES) {
-        toast.error(`You can only upload up to ${MAX_FILES} files at a time`);
-        return;
-      }
-      for (const file of threadAttachments) {
-        if (file.size > MAX_FILE_SIZE) {
-          toast.error(`File ${file.name} exceeds 5MB`);
-          return;
-        }
+      const bodyText = trimmed || '(Attachment)';
+      const finalMessage = parentThread
+        ? formatReplyMessage(parentThread, bodyText)
+        : bodyText;
+      formData.append('message', finalMessage);
+      for (const file of files) {
         formData.append('attachments', file);
       }
       await createThread(ticket.id, formData);
-      setNewMessage('');
-      setThreadAttachments([]);
       await fetchThreads();
+      return true;
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to send reply');
-    } finally {
-      setReplyLoading(false);
+      return false;
     }
-  };
-
-  const handleFileChange = (e) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length + threadAttachments.length > MAX_FILES) {
-      toast.error(`Maximum ${MAX_FILES} files allowed.`);
-      return;
-    }
-    const valid = files.filter((f) => {
-      if (f.size > MAX_FILE_SIZE) {
-        toast.error(`${f.name} exceeds 5MB limit.`);
-        return false;
-      }
-      return true;
-    });
-    setThreadAttachments((prev) => [...prev, ...valid]);
   };
 
   const handleReassignmentChange = (field, value) => {
@@ -713,81 +593,15 @@ const TicketView = () => {
             <AttachmentList attachments={ticket?.attachments} />
           </div>
 
-          {/* Conversation & System Updates */}
-          <div className="space-y-3">
-            {threads.map((thread) => (
-              <ThreadItem key={thread.id} thread={thread} />
-            ))}
-          </div>
-
-          {/* Reply Composer */}
-          {watcherUser ? (
-            <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-900 px-4 py-3 text-xs text-gray-500">
-              Watcher Mode (Read-Only): You can inspect conversations and history, but cannot post replies.
-            </div>
-          ) : isTicketClosed && !canUpdateStatus ? (
-            <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 dark:border-gray-700 p-4 text-xs text-gray-500">
-              <Lock className="h-4 w-4" />
-              <span>This ticket is closed. An agent can reopen it if needed.</span>
-            </div>
-          ) : (
-            <form
-              onSubmit={handleSubmit}
-              className="surface-card p-5"
-            >
-              <textarea
-                value={newMessage}
-                onChange={(e) => setNewMessage(e.target.value)}
-                placeholder="Write your reply..."
-                rows={3}
-                required
-                className="w-full resize-none border-0 bg-transparent p-0 text-[13px] text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-0"
-              />
-
-              {threadAttachments.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {threadAttachments.map((file, idx) => (
-                    <span
-                      key={idx}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 px-2.5 py-1 text-xs text-gray-700 dark:text-gray-300"
-                    >
-                      <span className="truncate max-w-[140px]">{file.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => setThreadAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-gray-400 hover:text-gray-700"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="mt-3 flex items-center justify-between border-t border-gray-100 dark:border-gray-800 pt-3">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-                  <Paperclip className="h-3.5 w-3.5" />
-                  <span>Attach ({threadAttachments.length}/{MAX_FILES})</span>
-                  <input
-                    type="file"
-                    multiple
-                    onChange={handleFileChange}
-                    className="hidden"
-                    accept="image/*,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
-                  />
-                </label>
-
-                <button
-                  type="submit"
-                  disabled={replyLoading}
-                  className="btn-black"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  {replyLoading ? 'Sending...' : 'Send Reply'}
-                </button>
-              </div>
-            </form>
-          )}
+          {/* Threaded Conversation & Composer (thread-ui.jpg routing structure) */}
+          <TicketThreadSection
+            threads={threads}
+            ticket={ticket}
+            canReply={!watcherUser && !(isTicketClosed && !canUpdateStatus)}
+            isWatcher={watcherUser}
+            isClosedLocked={isTicketClosed && !canUpdateStatus}
+            onCreateReply={handleCreateReply}
+          />
 
           {/* Collapsible Audit & Activity History */}
           {isResolverRole && activityLogs.length > 0 && (
