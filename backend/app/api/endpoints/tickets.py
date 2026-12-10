@@ -82,9 +82,14 @@ def _ensure_resolver_access(ticket: Dict, current_user) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only agents, department managers, or admins can modify this ticket",
         )
+    assignee_id = ticket.get("assigned_to", {}).get("id") if isinstance(ticket.get("assigned_to"), dict) else None
+    if role_name == "agent" and assignee_id is not None and assignee_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This ticket is assigned to another agent",
+        )
     if bool(getattr(current_user, "is_initial_agent", False)):
         return
-    assignee_id = ticket.get("assigned_to", {}).get("id") if isinstance(ticket.get("assigned_to"), dict) else None
     if current_user.id == assignee_id:
         return
     if current_user.department_id and ticket.get("department_id") == current_user.department_id:

@@ -87,6 +87,7 @@ const TicketView = () => {
   const [routingOpen, setRoutingOpen] = useState(true);
   const [reopeningTicket, setReopeningTicket] = useState(false);
   const [updatingPriority, setUpdatingPriority] = useState(false);
+  const [claimingTicket, setClaimingTicket] = useState(false);
 
   const watcherUser = isWatcher(user);
   const gmUser = isGeneralManager(user);
@@ -113,7 +114,12 @@ const TicketView = () => {
         isInitialUser ||
         (deptManagerUser && user?.department_id && ticket?.department_id === user.department_id))
   );
-  const canUpdateStatus = isDeptResolverOrAdmin;
+  const assignedToAnotherAgent = Boolean(
+    user?.role?.name === ROLES.AGENT &&
+      ticket?.assigned_to?.id &&
+      ticket.assigned_to.id !== user.id
+  );
+  const canUpdateStatus = isDeptResolverOrAdmin && !assignedToAnotherAgent;
 
   const visibleDepartments = canReassignCrossDeptFlag
     ? departments
@@ -132,6 +138,12 @@ const TicketView = () => {
   const allowedStatusNames = ['open', 'in-progress', 'resolved', 'closed'];
   const visibleStatuses = statuses.filter((s) => allowedStatusNames.includes(s.name?.toLowerCase()));
   const isTicketClosed = ['closed', 'resolved'].includes(ticket?.status?.name?.toLowerCase() || '');
+  const canClaimTicket = Boolean(
+    user?.role?.name === ROLES.AGENT &&
+      !ticket?.assigned_to?.id &&
+      !isTicketClosed &&
+      isDeptResolverOrAdmin
+  );
 
   const fetchThreads = async () => {
     try {
@@ -144,6 +156,8 @@ const TicketView = () => {
 
   useEffect(() => {
     const fetchData = async () => {
+      setError(null);
+      setLoading(true);
       try {
         const [ticketData, threadsData, catsData, deptsData, statusData] = await Promise.all([
           ticketService.getTicketById(id),
@@ -266,12 +280,6 @@ const TicketView = () => {
       if (selectedCategory) setSelectedCategory(null);
     }
   }, [selectedDepartment, categories]);
-
-  useEffect(() => {
-    if (ticket?.category?.id && canReassignTickets) {
-      ticketService.getAgentsByCategory(ticket.category.id).then(setAvailableAgents).catch(() => {});
-    }
-  }, [ticket?.category?.id, canReassignTickets]);
 
   const handleCreateReply = async ({ message, files = [], parentThread = null }) => {
     const trimmed = (message || '').trim();
@@ -409,6 +417,21 @@ const TicketView = () => {
       toast.error(err?.detail || 'Failed to reopen ticket');
     } finally {
       setReopeningTicket(false);
+    }
+  };
+
+  const handleClaimTicket = async () => {
+    try {
+      setClaimingTicket(true);
+      const updated = await ticketService.claimTicket(id);
+      setTicket(updated);
+      await fetchThreads();
+      ticketService.getTicketActivity(id).then((l) => setActivityLogs(Array.isArray(l) ? l : [])).catch(() => {});
+      toast.success('Ticket claimed and assigned to you');
+    } catch (err) {
+      toast.error(err?.detail || err?.message || 'Failed to claim ticket');
+    } finally {
+      setClaimingTicket(false);
     }
   };
 
@@ -711,6 +734,18 @@ const TicketView = () => {
                   })}
                 </div>
               </div>
+            )}
+
+            {/* Self-Claim Unassigned Ticket (Agent) */}
+            {canClaimTicket && (
+              <button
+                type="button"
+                onClick={handleClaimTicket}
+                disabled={claimingTicket}
+                className="btn-black w-full"
+              >
+                {claimingTicket ? 'Claiming...' : 'Claim Ticket'}
+              </button>
             )}
 
             {/* Stage 1 Quick Direct Resolve */}

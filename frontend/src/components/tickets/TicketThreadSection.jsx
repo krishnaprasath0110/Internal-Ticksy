@@ -136,17 +136,28 @@ const FormattedBody = ({ text }) => {
   );
 };
 
+function parseUtcDate(iso) {
+  if (!iso) return null;
+  if (iso instanceof Date) return Number.isNaN(iso.getTime()) ? null : iso;
+  const raw = String(iso).trim();
+  if (!raw) return null;
+  const hasZone = /([Zz]|[+-]\d{2}:?\d{2})$/.test(raw);
+  const normalized = !hasZone && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
+  const dt = new Date(normalized);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
 function formatRelativeTime(iso) {
-  if (!iso) return '';
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return '';
+  const dt = parseUtcDate(iso);
+  if (!dt) return '';
   return formatDistanceToNow(dt, { addSuffix: true });
 }
 
 function formatExactTime(iso) {
-  if (!iso) return '';
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return '';
+  const dt = parseUtcDate(iso);
+  if (!dt) return '';
   return dt.toLocaleString('en-IN', {
     month: 'short',
     day: 'numeric',

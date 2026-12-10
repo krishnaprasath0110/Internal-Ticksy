@@ -12,7 +12,7 @@ class Thread(Base):
     message = Column(String, nullable=False)
     attachments = Column(JSON, nullable=True, default=list)
     is_system = Column(Boolean, nullable=False, default=False, server_default="false")
-    created_at = Column(DateTime, server_default=func.now())
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
     
     # Relationships
     ticket = relationship("Ticket", back_populates="threads")

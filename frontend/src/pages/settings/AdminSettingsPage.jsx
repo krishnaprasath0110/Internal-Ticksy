@@ -204,7 +204,7 @@ const AdminSettingsPage = () => {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
-                Low (0 to N hours)
+                Low (1 to N hours)
               </label>
               <input
                 type="number"
@@ -314,7 +314,7 @@ const AdminSettingsPage = () => {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">FRT Low (0 to N hours)</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">FRT Low (1 to N hours)</label>
               <input
                 type="number"
                 min={1}

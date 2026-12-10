@@ -662,7 +662,7 @@ class EmailService:
         }
         if not is_image:
             return False
-        if size < 25 * 1024:
+        if size < 3 * 1024:
             return True
         if size < 100 * 1024 and cls._INLINE_SIGNATURE_ICON_RE.match((filename or "").strip()):
             return True
@@ -675,20 +675,27 @@ class EmailService:
             return []
         regular_files: List[tuple] = []
         inline_files: List[tuple] = []
+        inline_idx = 0
         for part in msg.walk():
             if part.get_content_maintype() == "multipart":
                 continue
             disp = str(part.get("Content-Disposition") or "").lower()
+            ctype = (part.get_content_type() or "").lower() or None
             raw_filename = part.get_filename()
             filename = cls._decode_mime_header(raw_filename) if raw_filename else ""
+            is_inline = disp.startswith("inline") or (bool(part.get("Content-ID")) and "attachment" not in disp)
             if not filename:
-                continue
+                if (disp.startswith("attachment") or is_inline) and ctype and not ctype.startswith("text/"):
+                    inline_idx += 1
+                    guessed_ext = mimetypes.guess_extension(ctype) or ".bin"
+                    filename = f"email-attachment-{inline_idx}{guessed_ext}"
+                else:
+                    continue
             payload = part.get_payload(decode=True)
             if not payload:
                 continue
-            ctype = (part.get_content_type() or "").lower() or None
-            is_inline = disp.startswith("inline") or (bool(part.get("Content-ID")) and "attachment" not in disp)
             if cls._is_inline_signature_icon(is_inline, filename, len(payload), ctype):
+                logger.info(f"Skipped inline signature icon '{filename}' ({len(payload)} bytes)")
                 continue
             if is_inline:
                 inline_files.append((filename, payload, ctype))
@@ -1339,7 +1346,7 @@ class EmailService:
                     if not raw_bytes:
                         continue
 
-                    msg = Parser().parsestr(raw_bytes.decode("utf-8", errors="ignore"))
+                    msg = email.message_from_bytes(raw_bytes)
                     subject = self._decode_mime_header(msg.get("subject"))
                     sender_name, sender_email = parseaddr(msg.get("from", ""))
                     sender_name = self._decode_mime_header(sender_name)
