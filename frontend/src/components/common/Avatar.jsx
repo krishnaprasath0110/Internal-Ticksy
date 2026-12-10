@@ -43,7 +43,9 @@ export function getInitials(name, email) {
 
 const Avatar = React.memo(({ name = '', email = '', size = 'md', className = '', title }) => {
   const colorClass = useMemo(() => {
-    const seed = `${name || ''}|${email || ''}`.toLowerCase() || 'ticksy';
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanName = (name || '').trim().toLowerCase();
+    const seed = cleanEmail || cleanName || 'ticksy';
     return AVATAR_PALETTE[hashString(seed) % AVATAR_PALETTE.length];
   }, [name, email]);
 
