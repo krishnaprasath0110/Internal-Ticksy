@@ -505,6 +505,8 @@ const TicketsPage = () => {
   useEffect(() => {
     if (user && ticketScope === 'archived' && !canViewArchived) {
       setTicketScope('all');
+    } else if (user && ticketScope === 'assigned_to_me' && !isAgent(user)) {
+      setTicketScope('all');
     }
   }, [user, ticketScope, canViewArchived]);
 
@@ -513,7 +515,7 @@ const TicketsPage = () => {
     ...((isGlobal || isInitial || isDepartmentManager(user) || (isAgent(user) && user?.department_id))
       ? [{ key: 'department_queue', label: 'Dept Queue' }]
       : []),
-    ...(isAgent(user) || isDepartmentManager(user) || isGlobal
+    ...(isAgent(user)
       ? [{ key: 'assigned_to_me', label: 'My open' }]
       : []),
     { key: 'all', label: 'All' },

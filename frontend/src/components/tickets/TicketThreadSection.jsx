@@ -26,6 +26,7 @@ import Avatar from '../common/Avatar';
 import {
   buildThreadTree,
   formatThreadAuthor,
+  formatThreadEmail,
   parseFormattedSegments,
 } from '../../utils/threadTree';
 
@@ -576,6 +577,7 @@ const ThreadNode = ({
   }, [menuOpen]);
 
   const author = formatThreadAuthor(node);
+  const authorEmail = formatThreadEmail(node);
   const relTime = formatRelativeTime(node.created_at);
   const exactTime = formatExactTime(node.created_at);
   const isStaff = Boolean(node.user?.role?.name && STAFF_ROLES.has(node.user.role.name));
@@ -665,7 +667,7 @@ const ThreadNode = ({
 
         <Avatar
           name={author}
-          email={node.user?.email || ''}
+          email={authorEmail}
           size="base"
           className="relative z-10 shrink-0"
         />

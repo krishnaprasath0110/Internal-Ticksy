@@ -12,6 +12,18 @@ function extractDisplaySender(rawLabel = '') {
   return trimmed;
 }
 
+export function formatThreadEmail(thread) {
+  if (!thread) return '';
+  if (thread.user?.email) return thread.user.email;
+  const match =
+    typeof thread.message === 'string' &&
+    thread.message.match(/^\[Email reply from ([^\]]+)\]/);
+  if (!match) return '';
+  const angleMatch = match[1].match(/<([^>]+)>/);
+  if (angleMatch) return angleMatch[1].trim();
+  return match[1].includes('@') ? match[1].trim() : '';
+}
+
 export function formatThreadAuthor(thread) {
   if (!thread) return 'User';
   if (thread.is_system) return 'System';
@@ -19,7 +31,8 @@ export function formatThreadAuthor(thread) {
   const match =
     typeof thread.message === 'string' &&
     thread.message.match(/^\[Email reply from ([^\]]+)\]/);
-  return match ? extractDisplaySender(match[1]) : 'External Email';
+  if (!match) return 'External Email';
+  return match[1].replace(/<[^>]+>/g, '').trim() || match[1].trim();
 }
 
 /**

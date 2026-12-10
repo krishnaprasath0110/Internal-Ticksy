@@ -102,7 +102,7 @@ const Sidebar = ({ ticketCounts = {}, onNavigateMobile }) => {
           },
         ]
       : []),
-    ...(isAgent(user) || isDepartmentManager(user) || isGlobal
+    ...(isAgent(user)
       ? [
           {
             key: 'assigned_to_me',
