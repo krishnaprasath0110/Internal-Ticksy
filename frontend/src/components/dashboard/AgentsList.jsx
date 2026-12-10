@@ -1,269 +1,107 @@
-import React from 'react';
-import { 
-  Typography, 
-  List, 
-  ListItem, 
-  ListItemText, 
-  ListItemAvatar, 
-  Avatar,
-  Box,
-  Divider,
-  Chip,
-  Fade,
-  InputBase,
-  Paper,
-  IconButton,
-  Tooltip,
-  useTheme
-} from '@mui/material';
-import { 
-  Search as SearchIcon, 
-  PersonOutline,
-  FilterList
-} from '@mui/icons-material';
-import { useState } from 'react';
+import React, { useState } from 'react';
+import { Search, X, Users } from 'lucide-react';
+import Avatar from '../common/Avatar';
 
-const AgentsList = ({ agents, selectedAgent, onAgentSelect }) => {
-  const theme = useTheme();
-  const isDarkMode = theme.palette.mode === 'dark';
+const AgentsList = ({ agents = [], selectedAgent, onAgentSelect }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [showFilters, setShowFilters] = useState(false);
-  
-  // Filter agents based on search term
-  const filteredAgents = agents.filter(agent => 
-    agent.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    agent.email.toLowerCase().includes(searchTerm.toLowerCase())
+
+  const filteredAgents = agents.filter(
+    (agent) =>
+      (agent.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (agent.email || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const grouped = filteredAgents.reduce((acc, agent) => {
+    const deptLabel =
+      agent?.department?.name ||
+      (agent?.is_initial_agent ? 'Initial Support Group' : 'Unassigned');
+    if (!acc[deptLabel]) acc[deptLabel] = [];
+    acc[deptLabel].push(agent);
+    return acc;
+  }, {});
+
   return (
-    <Box sx={{ 
-      height: '100%', 
-      display: 'flex', 
-      flexDirection: 'column',
-      maxHeight: '100%' 
-    }}>
-      <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
-        Agents
-      </Typography>
-      
-      {/* Search Box */}
-      <Paper
-        elevation={0}
-        sx={{
-          p: '2px 4px',
-          display: 'flex',
-          alignItems: 'center',
-          mb: 2,
-          border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
-          borderRadius: 1,
-          bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.02)',
-        }}
-      >
-        <IconButton sx={{ p: '10px' }} aria-label="search">
-          <SearchIcon fontSize="small" />
-        </IconButton>
-        <InputBase
-          sx={{ ml: 1, flex: 1 }}
-          placeholder="Search agents"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-        />
-        <Tooltip title="Filter agents">
-          <IconButton 
-            sx={{ p: '10px' }} 
-            aria-label="filter"
-            onClick={() => setShowFilters(!showFilters)}
-            color={showFilters ? "primary" : "default"}
+    <div className="flex flex-col h-full">
+      <div className="relative mb-3">
+        <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-gray-400" />
+          <input
+            type="text"
+            placeholder="Search agents..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="input-field !pl-8 !pr-8 !py-1.5 !text-xs"
+          />
+        {searchTerm && (
+          <button
+            type="button"
+            onClick={() => setSearchTerm('')}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700"
           >
-            <FilterList fontSize="small" />
-          </IconButton>
-        </Tooltip>
-      </Paper>
-      
-      {/* Filter Options - Can be expanded in the future */}
-      {showFilters && (
-        <Fade in={showFilters}>
-          <Box sx={{ mb: 2, display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-            <Chip 
-              label="All" 
-              color="primary" 
-              variant="filled" 
-              size="small" 
-              onClick={() => {}} 
-            />
-            <Chip 
-              label="Active" 
-              variant="outlined" 
-              size="small" 
-              onClick={() => {}} 
-            />
-            <Chip 
-              label="Inactive" 
-              variant="outlined" 
-              size="small" 
-              onClick={() => {}} 
-            />
-          </Box>
-        </Fade>
-      )}
-      
-      {/* Agents Count */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
-        <Typography variant="caption" color="text.secondary">
-          {filteredAgents.length} {filteredAgents.length === 1 ? 'agent' : 'agents'} found
-        </Typography>
-        {selectedAgent && (
-          <Typography variant="caption" color="primary" sx={{ cursor: 'pointer' }} onClick={() => onAgentSelect(null)}>
-            Clear selection
-          </Typography>
+            <X className="h-3.5 w-3.5" />
+          </button>
         )}
-      </Box>
-      
-      <Divider sx={{ mb: 2 }} />
-      
-      {/* Agents List Container - Fixed height with scrolling */}
-      <Box 
-        sx={{ 
-          flex: 1,
-          display: 'flex',
-          flexDirection: 'column',
-          height: '400px', // Fixed height for scrolling
-          maxHeight: '400px',
-          overflow: 'hidden',
-          border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)'}`,
-          borderRadius: 1,
-          boxShadow: isDarkMode ? 'none' : '0 2px 4px rgba(0,0,0,0.02)'
-        }}
-      >
-        {/* Scrollable List */}
-        <List 
-          sx={{ 
-            overflowY: 'auto',
-            height: '100%',
-            width: '100%',
-            p: 0,
-            '&::-webkit-scrollbar': {
-              width: '6px',
-            },
-            '&::-webkit-scrollbar-track': {
-              backgroundColor: isDarkMode ? 'rgba(255,255,255,0.05)' : '#f1f1f1',
-              borderRadius: '3px',
-            },
-            '&::-webkit-scrollbar-thumb': {
-              backgroundColor: isDarkMode ? 'rgba(255,255,255,0.2)' : '#888',
-              borderRadius: '3px',
-            },
-            '&::-webkit-scrollbar-thumb:hover': {
-              backgroundColor: isDarkMode ? 'rgba(255,255,255,0.3)' : '#555',
-            },
-          }}
-        >
-          {filteredAgents.length > 0 ? (
-            Object.entries(
-              filteredAgents.reduce((groups, agent) => {
-                const deptLabel =
-                  agent?.department?.name ||
-                  (agent?.is_initial_agent ? 'Initial Support Group' : 'Unassigned');
-                if (!groups[deptLabel]) groups[deptLabel] = [];
-                groups[deptLabel].push(agent);
-                return groups;
-              }, {})
-            ).map(([deptLabel, deptAgents]) => (
-              <Box key={deptLabel}>
-                <Box
-                  sx={{
-                    px: 2,
-                    py: 0.75,
-                    bgcolor: isDarkMode ? 'rgba(255,255,255,0.06)' : '#f1f5f9',
-                    borderBottom: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.08)' : '#e2e8f0'}`,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <Typography variant="caption" sx={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5, color: 'text.secondary' }}>
-                    {deptLabel}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {deptAgents.length}
-                  </Typography>
-                </Box>
-                {deptAgents.map((agent) => (
-                  <Fade key={agent.id} in={true} style={{ transitionDelay: '50ms' }}>
-                    <ListItem
-                      button
+      </div>
+
+      <div className="flex items-center justify-between mb-2 text-[11px] text-gray-400">
+        <span className="tabular-nums">
+          {filteredAgents.length} {filteredAgents.length === 1 ? 'agent' : 'agents'}
+        </span>
+        {selectedAgent && (
+          <button
+            type="button"
+            onClick={() => onAgentSelect(null)}
+            className="font-medium text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
+      <div className="flex-1 min-h-0 max-h-[380px] lg:max-h-none overflow-y-auto rounded-2xl border border-slate-200/80 dark:border-zinc-800 divide-y divide-slate-100 dark:divide-zinc-800 shadow-subtle">
+        {filteredAgents.length === 0 ? (
+          <div className="py-10 text-center text-xs text-gray-400">
+            <Users className="h-5 w-5 mx-auto mb-1.5 opacity-50" />
+            <span>{searchTerm ? 'No agents match your search' : 'No agents found'}</span>
+          </div>
+        ) : (
+          Object.entries(grouped).map(([deptLabel, deptAgents]) => (
+            <div key={deptLabel}>
+              <div className="flex items-center justify-between bg-gray-50/90 dark:bg-gray-900 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                <span className="truncate">{deptLabel}</span>
+                <span className="tabular-nums">{deptAgents.length}</span>
+              </div>
+              <div className="divide-y divide-gray-100 dark:divide-gray-800">
+                {deptAgents.map((agent) => {
+                  const selected = selectedAgent?.id === agent.id;
+                  return (
+                    <button
+                      key={agent.id}
+                      type="button"
                       onClick={() => onAgentSelect(agent)}
-                      selected={selectedAgent?.id === agent.id}
-                      sx={{
-                        borderBottom: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)'}`,
-                        transition: 'all 0.2s ease-in-out',
-                        '&.Mui-selected': {
-                          backgroundColor: theme => theme.palette.mode === 'dark' 
-                            ? 'rgba(99, 102, 241, 0.15)' 
-                            : 'rgba(99, 102, 241, 0.1)',
-                          '&:hover': {
-                            backgroundColor: theme => theme.palette.mode === 'dark' 
-                              ? 'rgba(99, 102, 241, 0.2)' 
-                              : 'rgba(99, 102, 241, 0.15)',
-                          },
-                        },
-                        '&:hover': {
-                          backgroundColor: theme => theme.palette.mode === 'dark' 
-                            ? 'rgba(255, 255, 255, 0.05)' 
-                            : 'rgba(0, 0, 0, 0.04)',
-                          transform: 'translateY(-1px)',
-                        },
-                      }}
+                      className={`dialer-row flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left ${
+                        selected
+                          ? 'bg-slate-100/90 dark:bg-zinc-800 font-medium'
+                          : 'hover:bg-slate-50 dark:hover:bg-zinc-800/40'
+                      }`}
                     >
-                      <ListItemAvatar>
-                        <Avatar 
-                          sx={{ 
-                            bgcolor: selectedAgent?.id === agent.id 
-                              ? 'primary.main' 
-                              : isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)',
-                            color: selectedAgent?.id === agent.id 
-                              ? 'white' 
-                              : 'text.primary',
-                          }}
-                        >
-                          {agent.name ? agent.name[0].toUpperCase() : <PersonOutline />}
-                        </Avatar>
-                      </ListItemAvatar>
-                      <ListItemText
-                        primary={agent.name}
-                        primaryTypographyProps={{
-                          style: {
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            fontWeight: selectedAgent?.id === agent.id ? 600 : 400,
-                          },
-                        }}
-                        secondary={agent.team?.name ? `${agent.team.name} • ${agent.email}` : agent.email}
-                        secondaryTypographyProps={{
-                          style: {
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          },
-                        }}
-                      />
-                    </ListItem>
-                  </Fade>
-                ))}
-              </Box>
-            ))
-          ) : (
-            <Box sx={{ p: 3, textAlign: 'center' }}>
-              <PersonOutline sx={{ fontSize: 40, color: 'text.disabled', mb: 1 }} />
-              <Typography color="text.secondary">
-                {searchTerm ? 'No agents match your search' : 'No agents found'}
-              </Typography>
-            </Box>
-          )}
-        </List>
-      </Box>
-    </Box>
+                      <Avatar name={agent.name} email={agent.email} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
+                          {agent.name}
+                        </div>
+                        <div className="text-[11px] text-gray-400 truncate">
+                          {agent.team?.name ? `${agent.team.name} · ${agent.email}` : agent.email}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
   );
 };
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { LazyMotion, MotionConfig, domAnimation } from 'framer-motion';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -26,8 +27,8 @@ const PrivateRoute = ({ children, requireAdmin }) => {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-screen">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+      <div className="flex items-center justify-center h-screen bg-[#F4F6FA] dark:bg-[#090B10]">
+        <div className="animate-spin rounded-full h-7 w-7 border-2 border-slate-300 border-t-slate-900 dark:border-zinc-700 dark:border-t-white"></div>
       </div>
     );
   }
@@ -60,10 +61,12 @@ const DefaultRoute = () => {
 
 function App() {
   return (
-    <AuthProvider>
-      <ThemeProvider>
-        <Router>
-          <Routes>
+    <LazyMotion features={domAnimation}>
+      <MotionConfig reducedMotion="user">
+        <AuthProvider>
+          <ThemeProvider>
+            <Router>
+              <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
@@ -199,10 +202,12 @@ function App() {
             />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
-          <ToastContainer position="top-right" autoClose={3500} style={{ zIndex: 9999 }} />
-        </Router>
-      </ThemeProvider>
-    </AuthProvider>
+              <ToastContainer position="top-right" autoClose={3000} hideProgressBar newestOnTop style={{ zIndex: 9999 }} />
+            </Router>
+          </ThemeProvider>
+        </AuthProvider>
+      </MotionConfig>
+    </LazyMotion>
   );
 }
 

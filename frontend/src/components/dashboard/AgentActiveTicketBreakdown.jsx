@@ -1,49 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Box,
-  Typography,
-  Card,
-  CardContent,
-  LinearProgress,
-  useTheme,
-  Fade,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Paper,
-} from '@mui/material';
+import { m } from 'framer-motion';
+import { Users } from 'lucide-react';
 import { dashboardService } from '../../services/dashboard';
-
-const AGENT_TABLE_MAX_HEIGHT = 440;
+import Avatar from '../common/Avatar';
+import OpenTicketPeopleStack from '../tickets/OpenTicketPeopleStack';
 
 const AgentActiveTicketBreakdown = ({ programId = '', batchId = '' }) => {
-  const programBatchFilters = { programId, batchId };
   const navigate = useNavigate();
-  const theme = useTheme();
-  const isDarkMode = theme.palette.mode === 'dark';
-
   const [agentMetrics, setAgentMetrics] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetchAgentMetrics();
-  }, [programId, batchId]);
-
-  const fetchAgentMetrics = async () => {
+  const fetchAgentMetrics = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await dashboardService.getAgentOpenTicketAgeingMetrics(null, null, programBatchFilters);
+      const data = await dashboardService.getAgentOpenTicketAgeingMetrics(null, null, { programId, batchId });
       setAgentMetrics(data || []);
     } catch (err) {
       console.error('Error fetching agent active ticket metrics:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [programId, batchId]);
+
+  useEffect(() => {
+    fetchAgentMetrics();
+  }, [fetchAgentMetrics]);
 
   const handleAgentStatusClick = (agentId, status) => {
     const params = new URLSearchParams({ agent_id: String(agentId) });
@@ -55,110 +37,132 @@ const AgentActiveTicketBreakdown = ({ programId = '', batchId = '' }) => {
 
   if (loading) {
     return (
-      <Card sx={{ borderRadius: 2, boxShadow: '0 4px 12px 0 rgba(0,0,0,0.05)' }}>
-        <CardContent>
-          <Typography variant="h6" gutterBottom>Agent-wise Active Ticket Breakdown</Typography>
-          <LinearProgress />
-        </CardContent>
-      </Card>
+      <div className="rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 animate-pulse">
+        <div className="h-4 w-52 rounded bg-gray-200 dark:bg-gray-800 mb-4" />
+        <div className="h-48 rounded-xl bg-gray-100 dark:bg-gray-800/70" />
+      </div>
     );
   }
 
   return (
-    <Fade in>
-      <Card
-        sx={{
-          borderRadius: 2,
-          boxShadow: '0 4px 12px 0 rgba(0,0,0,0.05)',
-          border: '1px solid #e6e9f0',
-          height: '100%',
-          display: 'flex',
-          flexDirection: 'column',
-        }}
-      >
-        <CardContent sx={{ p: 3, pb: 2, flexShrink: 0 }}>
-          <Typography variant="h6" sx={{ fontWeight: 600, color: isDarkMode ? '#fff' : '#111827' }}>
-            Agent-wise Active Ticket Breakdown
-          </Typography>
-          <Typography variant="body2" sx={{ color: isDarkMode ? 'rgba(255,255,255,0.6)' : '#6b7280', mt: 0.5 }}>
-            Open, in progress, and total active tickets per agent
-          </Typography>
-        </CardContent>
+    <m.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className="surface-card flex flex-col h-full xl:max-h-[520px] p-5 sm:p-6"
+    >
+      <div className="mb-4">
+        <div className="flex items-center gap-2">
+          <Users className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
+            Agent-wise Active Breakdown
+          </h2>
+        </div>
+        <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+          Open, in progress, and total active workload
+        </p>
 
-        <TableContainer
-          component={Paper}
-          sx={{
-            flex: 1,
-            minHeight: 0,
-            maxHeight: AGENT_TABLE_MAX_HEIGHT,
-            overflowY: 'auto',
-            boxShadow: 'none',
-            borderTop: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
-            bgcolor: isDarkMode ? 'rgba(255,255,255,0.02)' : '#fff',
-            mx: 3,
-            mb: 3,
-            borderRadius: 2,
-            border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`,
-            '&::-webkit-scrollbar': { width: '6px' },
-            '&::-webkit-scrollbar-thumb': { background: isDarkMode ? 'rgba(255,255,255,0.3)' : '#8b92aa', borderRadius: '3px' },
-          }}
-        >
-          <Table size="small" stickyHeader>
-            <TableHead>
-              <TableRow sx={{ bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : '#f9fafb' }}>
-                <TableCell sx={{ fontWeight: 600, textTransform: 'uppercase', fontSize: '0.75rem' }}>Agent</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 600, color: '#ff9800', textTransform: 'uppercase', fontSize: '0.75rem' }}>Open</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 600, color: '#2196f3', textTransform: 'uppercase', fontSize: '0.75rem' }}>In Progress</TableCell>
-                <TableCell align="center" sx={{ fontWeight: 600, color: '#f97316', textTransform: 'uppercase', fontSize: '0.75rem' }}>Total Active</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {agentMetrics.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={4} align="center" sx={{ py: 4, color: isDarkMode ? 'rgba(255,255,255,0.5)' : '#9ca3af' }}>
-                    No active tickets
-                  </TableCell>
-                </TableRow>
-              ) : (
-                agentMetrics.map((agent) => (
-                  <TableRow key={agent.agent_id} sx={{ '&:hover': { bgcolor: isDarkMode ? 'rgba(255,255,255,0.05)' : '#f9fafb' } }}>
-                    <TableCell>
-                      <Typography variant="body2" sx={{ fontWeight: 600 }}>{agent.agent_name}</Typography>
-                      {agent.departments?.length > 0 && (
-                        <Typography variant="caption" sx={{ color: isDarkMode ? 'rgba(255,255,255,0.5)' : '#9ca3af' }}>
-                          {agent.departments.join(' · ')}
-                        </Typography>
-                      )}
-                    </TableCell>
-                    <TableCell
-                      align="center"
+        <div className="mt-3">
+          <OpenTicketPeopleStack
+            people={agentMetrics
+              .filter((a) => (a.total_active || a.open || 0) > 0)
+              .map((a) => ({
+                id: a.agent_id,
+                name: a.agent_name,
+                email: '',
+                openCount: a.total_active ?? a.open ?? 0,
+              }))}
+            onSelectPerson={(id) => id && handleAgentStatusClick(id, 'active')}
+            maxVisible={6}
+            label="Active"
+          />
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto">
+        <table className="min-w-full border-collapse">
+          <thead className="sticky top-0 z-10 bg-white dark:!bg-zinc-900">
+            <tr className="border-b border-gray-100 dark:border-gray-800">
+              <th className="py-2 text-left text-[11px] font-medium text-gray-400">Agent</th>
+              <th className="py-2 text-center text-[11px] font-medium text-gray-400">Open</th>
+              <th className="py-2 text-center text-[11px] font-medium text-gray-400">In Progress</th>
+              <th className="py-2 text-right text-[11px] font-medium text-gray-400">Total</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+            {agentMetrics.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="py-10 text-center text-xs text-gray-400">
+                  No active tickets assigned
+                </td>
+              </tr>
+            ) : (
+              agentMetrics.map((agent) => (
+                <tr key={agent.agent_id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                  <td className="py-2.5 pr-3">
+                    <div className="flex items-center gap-2.5">
+                      <Avatar name={agent.agent_name} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
+                          {agent.agent_name}
+                        </div>
+                        {agent.departments?.length > 0 && (
+                          <div className="text-[11px] text-gray-400 truncate">
+                            {agent.departments.join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </td>
+                  <td className="py-2.5 px-2 text-center">
+                    <button
+                      type="button"
+                      disabled={agent.open <= 0}
                       onClick={() => agent.open > 0 && handleAgentStatusClick(agent.agent_id, 'open')}
-                      sx={{ cursor: agent.open > 0 ? 'pointer' : 'default', color: '#ff9800', fontWeight: 600 }}
+                      className={`text-xs font-semibold tabular-nums ${
+                        agent.open > 0
+                          ? 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
+                          : 'text-gray-400 cursor-default'
+                      }`}
                     >
                       {agent.open}
-                    </TableCell>
-                    <TableCell
-                      align="center"
+                    </button>
+                  </td>
+                  <td className="py-2.5 px-2 text-center">
+                    <button
+                      type="button"
+                      disabled={agent.in_progress <= 0}
                       onClick={() => agent.in_progress > 0 && handleAgentStatusClick(agent.agent_id, 'in-progress')}
-                      sx={{ cursor: agent.in_progress > 0 ? 'pointer' : 'default', color: '#2196f3', fontWeight: 600 }}
+                      className={`text-xs font-semibold tabular-nums ${
+                        agent.in_progress > 0
+                          ? 'text-amber-600 dark:text-amber-400 hover:underline cursor-pointer'
+                          : 'text-gray-400 cursor-default'
+                      }`}
                     >
                       {agent.in_progress}
-                    </TableCell>
-                    <TableCell
-                      align="center"
+                    </button>
+                  </td>
+                  <td className="py-2.5 pl-2 text-right">
+                    <button
+                      type="button"
+                      disabled={agent.total_active <= 0}
                       onClick={() => agent.total_active > 0 && handleAgentStatusClick(agent.agent_id, 'active')}
-                      sx={{ cursor: agent.total_active > 0 ? 'pointer' : 'default', color: '#f97316', fontWeight: 600 }}
+                      className={`rounded-full bg-gray-100 dark:bg-gray-800 px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                        agent.total_active > 0
+                          ? 'text-gray-900 dark:text-white hover:bg-gray-200 dark:hover:bg-gray-700 cursor-pointer'
+                          : 'text-gray-400 cursor-default'
+                      }`}
                     >
                       {agent.total_active}
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </TableContainer>
-      </Card>
-    </Fade>
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </m.div>
   );
 };
 

@@ -1,248 +1,304 @@
-import React, { useState } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AnimatePresence, m } from 'framer-motion';
+import {
+  Search,
+  Bell,
+  Menu,
+  Moon,
+  Sun,
+  LogOut,
+  User as UserIcon,
+  CheckCheck,
+  Activity,
+} from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
-import { formatRoleLabel, isWatcher, isGeneralManager, isInitialAgent } from '../../utils/roles';
+import { formatRoleLabel, isInitialAgent } from '../../utils/roles';
+import { notificationService } from '../../services/notification';
+import Avatar from '../common/Avatar';
 
-const Navbar = () => {
+const Navbar = ({ ticketCounts = {}, onOpenCommandPalette, onOpenMobileMenu }) => {
   const { user, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
-  const watcher = isWatcher(user);
-  const gm = isGeneralManager(user);
-  const canCreateTicket = !watcher && !gm;
   const navigate = useNavigate();
-  const location = useLocation();
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+
+  const notifRef = useRef(null);
+  const userMenuRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const data = await notificationService.getNotifications(false, 12);
+        if (!cancelled && Array.isArray(data)) setNotifications(data);
+      } catch {
+        // Silent fail for non-critical header widget
+      }
+    };
+    load();
+    const timer = setInterval(load, 45000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (notifRef.current && !notifRef.current.contains(e.target)) {
+        setNotifOpen(false);
+      }
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target)) {
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
+  const activeTicketsCount = (ticketCounts?.open || 0) + (ticketCounts?.in_progress || 0);
+  const delayedCount = ticketCounts?.delayed || 0;
+
+  const handleMarkRead = async (notif) => {
+    if (!notif.is_read) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, is_read: true } : n))
+      );
+      notificationService.markAsRead(notif.id).catch(() => {});
+    }
+    setNotifOpen(false);
+    if (notif.ticket_id) {
+      navigate(`/tickets/${notif.ticket_id}`);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    try {
+      await notificationService.markAllAsRead();
+    } catch {
+      // ignore
+    }
+  };
 
   const handleLogout = () => {
+    setUserMenuOpen(false);
     logout();
     navigate('/login');
-    setMobileMenuOpen(false);
-  };
-
-  const isActive = (path) => {
-    return location.pathname === path;
-  };
-
-  const handleNavClick = (path) => {
-    navigate(path);
-    setMobileMenuOpen(false);
   };
 
   return (
-    <nav className="sticky top-0 left-0 right-0 bg-[radial-gradient(457.92%_145.97%_at_49.77%_145.97%,_#3C1296_0%,_#1D1336_100%)] shadow-xl z-50 backdrop-blur-sm">
-      <div className="mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between items-center h-16">
-          {/* Logo */}
-          <div className="flex items-center">
-            <div className="flex-shrink-0 flex items-center group cursor-pointer">
-              <Link to="/dashboard" className="flex items-center space-x-2">
-                <div className="flex flex-col">
-                  <span className='text-white font-bold text-xl sm:text-2xl group-hover:text-blue-200 transition-all duration-300'>
-                    Int-Ticksy
-                  </span> 
-                  <span className="text-gray-300 text-[12px] group-hover:text-blue-100 transition-all duration-300 -mt-1">
-                    By Futurense
-                  </span>
-                </div>
-              </Link>
-            </div>
-          </div>
+    <header className="flex h-[54px] shrink-0 items-center justify-between gap-3 px-3 sm:px-5 bg-[#F4F6FA] dark:bg-[#090B10] select-none">
+      {/* Left: Mobile menu toggle + Live Pulse Pill */}
+      <div className="flex items-center gap-2.5 min-w-0">
+        <button
+          type="button"
+          onClick={onOpenMobileMenu}
+          aria-label="Open navigation"
+          className="lg:hidden flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 hover:bg-gray-50 transition-colors"
+        >
+          <Menu className="h-4 w-4" />
+        </button>
 
-          {/* Desktop Navigation */}
-          <div className="hidden md:flex md:items-center md:space-x-1 flex-1 max-w-2xl mx-8">
-            
-          </div>
-
-          {/* Right Section: New Ticket + User */}
-          <div className="hidden md:flex md:items-center md:space-x-3">
-
-            <Link
-              to="/dashboard"
-              className={`
-                ${
-                  isActive('/dashboard')
-                    ? 'bg-white/20 text-white'
-                    : 'text-gray-200 hover:bg-white/10 hover:text-white'
-                } inline-flex items-center px-4 py-2 text-sm font-medium transition-all duration-200 rounded-lg
-              `}
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-              </svg>
-              Dashboard
-            </Link>
-            <Link
-              to="/tickets"
-              className={`
-                ${
-                  isActive('/tickets')
-                    ? 'bg-white/20 text-white'
-                    : 'text-gray-200 hover:bg-white/10 hover:text-white'
-                } inline-flex items-center px-4 py-2 text-sm font-medium transition-all duration-200 rounded-lg
-              `}
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-              </svg>
-              Tickets
-            </Link>
-            {/* Prominent New Ticket Button */}
-            {canCreateTicket && (
-              <button
-                onClick={() => navigate('/tickets/new')}
-                className="inline-flex items-center px-4 py-2 text-sm font-semibold rounded-lg bg-gradient-to-r from-blue-500 to-purple-600 text-white hover:from-blue-600 hover:to-purple-700 hover:shadow-lg hover:shadow-blue-500/30 transform hover:scale-105 transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-blue-400/50"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                </svg>
-                New Ticket
-              </button>
-            )}
-            
-            {/* User Info - Desktop */}
-            <div className="flex items-center space-x-2 pl-3 border-l border-white/20">
-              <Link
-                to="/profile"
-                className={`
-                  ${isActive('/profile') ? 'bg-white/20' : 'hover:bg-white/10'}
-                  flex items-center space-x-2 text-white px-2.5 py-1.5 rounded-lg transition-all duration-200
-                `}
-              >
-                <div className="flex items-center justify-center h-8 w-8 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 text-white font-semibold text-sm">
-                  {user?.name?.charAt(0).toUpperCase()}
-                </div>
-                <span className="truncate max-w-[120px] hidden lg:inline text-sm font-medium" title={user?.name}>
-                  {user?.name?.length > 12 ? `${user.name.substring(0, 12)}...` : user?.name}
-                </span>
-                <span className={`hidden xl:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-                  watcher
-                    ? 'bg-slate-400/20 text-slate-200 border-slate-300/40'
-                    : 'bg-indigo-400/20 text-indigo-100 border-indigo-300/40'
-                }`}>
-                  {formatRoleLabel(user?.role?.name)}
-                </span>
-                {isInitialAgent(user) && (
-                  <span className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-400/20 text-emerald-200 border border-emerald-300/40">
-                    Stage 1 Triage
-                  </span>
-                )}
-              </Link>
-              <button
-                onClick={handleLogout}
-                className="flex items-center space-x-1.5 text-white px-2.5 py-1.5 rounded-lg hover:bg-red-600/80 transition-all duration-200 group"
-                title="Logout"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 group-hover:rotate-12 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                </svg>
-                <span className="hidden xl:inline text-sm">Logout</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Mobile menu button */}
-          <div className="flex items-center md:hidden">
-            <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="inline-flex items-center justify-center p-2 rounded-md text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-white transition-colors"
-              aria-expanded="false"
-            >
-              <span className="sr-only">Open main menu</span>
-              {!mobileMenuOpen ? (
-                <svg className="block h-6 w-6" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-                </svg>
-              ) : (
-                <svg className="block h-6 w-6" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Mobile menu */}
-      <div className={`md:hidden ${mobileMenuOpen ? 'block' : 'hidden'}`}>
-        <div className="px-3 pt-3 pb-4 space-y-2 bg-gradient-to-b from-purple-900/95 to-indigo-900/95 backdrop-blur-lg">
-          {/* User Info - Mobile */}
-          <button
-            onClick={() => handleNavClick('/profile')}
-            className="w-full text-left px-3 py-3 border-b border-white/20 mb-3 rounded-lg hover:bg-white/10 transition-colors"
-          >
-            <div className="flex items-center space-x-3 text-white">
-              <div className="flex items-center justify-center h-10 w-10 rounded-full bg-gradient-to-br from-blue-400 to-purple-500 text-white font-semibold">
-                {user?.name?.charAt(0).toUpperCase()}
-              </div>
-              <div>
-                <div className="text-sm font-semibold flex items-center gap-2">
-                  <span>{user?.name}</span>
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-400/20 text-indigo-100 border border-indigo-300/40">
-                    {formatRoleLabel(user?.role?.name)}
-                  </span>
-                </div>
-                <div className="text-xs text-gray-300 mt-0.5">{user?.email}</div>
-              </div>
-            </div>
-          </button>
-
-          <button
-            onClick={() => handleNavClick('/dashboard')}
-            className={`
-              ${
-                isActive('/dashboard')
-                  ? 'bg-white/20 text-white border-l-4 border-blue-400'
-                  : 'text-gray-200 hover:bg-white/10 hover:text-white border-l-4 border-transparent'
-              } flex items-center w-full text-left px-4 py-3 rounded-lg text-base font-medium transition-all duration-200
-            `}
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-            </svg>
-            Dashboard
-          </button>
-          <button
-            onClick={() => handleNavClick('/tickets')}
-            className={`
-              ${
-                isActive('/tickets')
-                  ? 'bg-white/20 text-white border-l-4 border-blue-400'
-                  : 'text-gray-200 hover:bg-white/10 hover:text-white border-l-4 border-transparent'
-              } flex items-center w-full text-left px-4 py-3 rounded-lg text-base font-medium transition-all duration-200
-            `}
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-            </svg>
-            Tickets
-          </button>
-          
-          {/* Prominent New Ticket Button - Mobile */}
-          {canCreateTicket && (
-            <button
-              onClick={() => handleNavClick('/tickets/new')}
-              className="flex items-center justify-center w-full px-4 py-3 rounded-lg text-base font-semibold bg-gradient-to-r from-blue-500 to-purple-600 text-white hover:from-blue-600 hover:to-purple-700 shadow-lg hover:shadow-xl transition-all duration-200 mt-3"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-              </svg>
-              New Ticket
-            </button>
+        <Link
+          to={delayedCount > 0 ? '/tickets?delayed=true' : '/tickets?status=open'}
+          className="inline-flex items-center gap-2 rounded-full bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 px-3 py-1 text-xs font-medium text-slate-700 dark:text-zinc-300 shadow-subtle hover:border-slate-300 dark:hover:border-zinc-700 transition-all"
+          title="View active or delayed tickets"
+        >
+          <Activity className="h-3.5 w-3.5 text-gray-500 dark:text-gray-400" strokeWidth={1.75} />
+          <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+            {activeTicketsCount}
+          </span>
+          <span className="hidden sm:inline text-gray-600 dark:text-gray-400">Active tickets</span>
+          {delayedCount > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 dark:bg-rose-950/70 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300 tabular-nums">
+              {delayedCount} Delayed
+            </span>
           )}
-          
+        </Link>
+      </div>
+
+      {/* Center/Right: Global Command Search + Notifications + User Menu */}
+      <div className="flex items-center gap-2 sm:gap-2.5">
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          className="flex items-center justify-between gap-4 sm:w-64 md:w-72 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 px-3 py-1.5 text-xs text-slate-500 dark:text-zinc-400 shadow-subtle hover:border-slate-300 dark:hover:border-zinc-700 transition-all"
+        >
+          <span className="flex items-center gap-2 truncate">
+            <Search className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+            <span className="hidden sm:inline truncate">Search Text or go to...</span>
+            <span className="sm:hidden">Search</span>
+          </span>
+          <kbd className="hidden sm:inline-flex items-center rounded bg-white/80 dark:bg-gray-800 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:text-gray-400 border border-gray-200/70 dark:border-gray-700">
+            ⌘K
+          </kbd>
+        </button>
+
+        {/* Notifications Popover */}
+        <div className="relative" ref={notifRef}>
           <button
-            onClick={handleLogout}
-            className="flex items-center w-full text-left px-4 py-3 rounded-lg text-base font-medium text-white hover:bg-red-600/80 transition-all duration-200 border-t border-white/20 mt-3 pt-4"
+            type="button"
+            onClick={() => setNotifOpen((prev) => !prev)}
+            aria-label="Notifications"
+            className="relative flex h-8 w-8 items-center justify-center rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-800 transition-colors"
           >
-            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-            </svg>
-            Logout
+            <Bell className="h-4 w-4" strokeWidth={1.75} />
+            {unreadCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
+              </span>
+            )}
           </button>
+
+          <AnimatePresence>
+            {notifOpen && (
+              <m.div
+                initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-gray-200/90 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-popover z-50"
+              >
+                <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 px-4 py-2.5">
+                  <span className="text-xs font-semibold text-gray-900 dark:text-gray-100">
+                    Notifications {unreadCount > 0 ? `(${unreadCount})` : ''}
+                  </span>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleMarkAllRead}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-500 hover:text-gray-900 dark:hover:text-white transition-colors"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5" />
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-72 overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
+                  {notifications.length === 0 ? (
+                    <div className="px-4 py-8 text-center text-xs text-gray-400">
+                      All caught up
+                    </div>
+                  ) : (
+                    notifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => handleMarkRead(n)}
+                        className={`flex w-full items-start gap-2.5 px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-gray-800/70 transition-colors ${
+                          !n.is_read ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
+                        }`}
+                      >
+                        <span
+                          className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                            n.is_read ? 'bg-transparent' : 'bg-blue-500'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
+                            {n.title}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400 line-clamp-2">
+                            {n.message}
+                          </div>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </m.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* User Avatar Menu */}
+        <div className="relative" ref={userMenuRef}>
+          <button
+            type="button"
+            onClick={() => setUserMenuOpen((prev) => !prev)}
+            className="flex items-center gap-2 rounded-full border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 py-0.5 pl-1 pr-2.5 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors shadow-subtle"
+          >
+            <Avatar name={user?.name} email={user?.email} size="xs" />
+            <span className="hidden md:inline max-w-[110px] truncate text-xs font-medium text-gray-800 dark:text-gray-200">
+              {user?.name}
+            </span>
+          </button>
+
+          <AnimatePresence>
+            {userMenuOpen && (
+              <m.div
+                initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97, y: -4 }}
+                transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute right-0 mt-2 w-60 overflow-hidden rounded-2xl border border-gray-200/90 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-popover z-50"
+              >
+                <div className="border-b border-gray-100 dark:border-gray-800 px-4 py-3">
+                  <div className="text-xs font-semibold text-gray-900 dark:text-gray-100 truncate">
+                    {user?.name}
+                  </div>
+                  <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                    {user?.email}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    <span className="inline-flex items-center rounded-md bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 text-[10px] font-medium text-gray-700 dark:text-gray-300">
+                      {formatRoleLabel(user?.role?.name)}
+                    </span>
+                    {isInitialAgent(user) && (
+                      <span className="inline-flex items-center rounded-md bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        Stage 1 Triage
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-1.5 space-y-0.5">
+                  <Link
+                    to="/profile"
+                    onClick={() => setUserMenuOpen(false)}
+                    className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                  >
+                    <UserIcon className="h-3.5 w-3.5 text-gray-400" />
+                    Profile
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {isDark ? (
+                        <Sun className="h-3.5 w-3.5 text-amber-400" />
+                      ) : (
+                        <Moon className="h-3.5 w-3.5 text-gray-400" />
+                      )}
+                      {isDark ? 'Light mode' : 'Dark mode'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sign out
+                  </button>
+                </div>
+              </m.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
-    </nav>
+    </header>
   );
 };
 

@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
+import { User, Shield, Building2, Layers } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-// import MainLayout from '../../components/layout/MainLayout';
-import { Chip, Divider } from '@mui/material';
-import { ROLES } from '../../utils/roles';
+import { ROLES, formatRoleLabel } from '../../utils/roles';
 
 function ProfilePage() {
   const { user } = useAuth();
@@ -37,52 +36,54 @@ function ProfilePage() {
           : [];
 
     return (
-      <div className="bg-white shadow px-4 py-5 sm:rounded-lg sm:p-6 mt-6">
+      <div className="surface-card p-6 mt-5">
         <div className="md:grid md:grid-cols-3 md:gap-6">
           <div className="md:col-span-1">
-            <h3 className="text-lg font-medium leading-6 text-gray-900">Role Information</h3>
-            <p className="mt-1 text-sm text-gray-500">
+            <h3 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+              <Shield className="h-4 w-4 text-slate-400" />
+              Role Information
+            </h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
               Details specific to your role in the system
             </p>
           </div>
           <div className="mt-5 md:mt-0 md:col-span-2">
-            <div className="grid grid-cols-6 gap-6">
-              <div className="col-span-6 sm:col-span-4">
-                <label className="block text-sm font-medium text-gray-700 mb-1">Role</label>
-                <div className="text-sm text-gray-900 bg-gray-100 rounded-md px-3 py-2 flex flex-wrap items-center gap-2">
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Role</label>
+                <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/40 px-3.5 py-2.5 flex flex-wrap items-center gap-2">
                   {user.role?.name ? (
-                    <Chip 
-                      label={user.role.name.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())} 
-                      color="primary" 
-                      variant="outlined" 
-                    />
-                  ) : 'Not assigned'}
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#111827] text-white dark:bg-zinc-800 px-3 py-0.5 text-xs font-medium">
+                      {formatRoleLabel(user.role.name)}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-500">Not assigned</span>
+                  )}
                   {isDelegatedAdmin && (
-                    <Chip
-                      label="Acting Admin (Delegated)"
-                      color="warning"
-                      size="small"
-                    />
+                    <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 text-amber-700 dark:bg-amber-950/60 dark:border-amber-900 dark:text-amber-300 px-2.5 py-0.5 text-[11px] font-medium">
+                      Acting Admin (Delegated)
+                    </span>
                   )}
                 </div>
               </div>
 
-              <div className="col-span-6">
-                <Divider className="my-3" />
-                <label className="block text-sm font-medium text-gray-700 mb-1">Assigned Department</label>
+              <div className="border-t border-slate-100 dark:border-zinc-800 pt-4">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-zinc-300 mb-2">
+                  <Building2 className="h-3.5 w-3.5 text-slate-400" />
+                  Assigned Department
+                </label>
                 <div className="flex flex-wrap gap-2">
                   {departmentList.length > 0 ? (
                     departmentList.map((dept) => (
-                      <Chip 
-                        key={dept.id || dept.name} 
-                        label={dept.name} 
-                        color="success" 
-                        variant="outlined"
-                        className="mb-2" 
-                      />
+                      <span
+                        key={dept.id || dept.name}
+                        className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-900 dark:text-emerald-300 px-3 py-0.5 text-xs font-medium"
+                      >
+                        {dept.name}
+                      </span>
                     ))
                   ) : (
-                    <span className="text-sm text-gray-500">
+                    <span className="text-xs text-slate-500 dark:text-zinc-400">
                       {user.role?.name === ROLES.ADMIN ? 'All departments (System Admin)' : 'No department assigned'}
                     </span>
                   )}
@@ -90,16 +91,15 @@ function ProfilePage() {
               </div>
 
               {user.team && (
-                <div className="col-span-6">
-                  <Divider className="my-3" />
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Assigned Team</label>
+                <div className="border-t border-slate-100 dark:border-zinc-800 pt-4">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-zinc-300 mb-2">
+                    <Layers className="h-3.5 w-3.5 text-slate-400" />
+                    Assigned Team
+                  </label>
                   <div className="flex flex-wrap gap-2">
-                    <Chip
-                      label={user.team.name}
-                      color="info"
-                      variant="outlined"
-                      className="mb-2"
-                    />
+                    <span className="inline-flex items-center rounded-full bg-sky-50 border border-sky-200/80 text-sky-700 dark:bg-sky-950/60 dark:border-sky-900 dark:text-sky-300 px-3 py-0.5 text-xs font-medium">
+                      {user.team.name}
+                    </span>
                   </div>
                 </div>
               )}
@@ -111,30 +111,42 @@ function ProfilePage() {
   };
 
   return (
-      <div className="max-w-4xl mx-auto py-6 sm:px-6 lg:px-8">
-        <div className="bg-white shadow px-4 py-5 sm:rounded-lg sm:p-6">
+      <div className="max-w-4xl mx-auto px-4 py-5 sm:px-7 sm:py-6">
+        <div className="mb-5">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Profile
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+            Your account identity and assigned workspace permissions
+          </p>
+        </div>
+
+        <div className="surface-card bg-gradient-to-br from-slate-50/70 via-white to-white dark:from-zinc-900 dark:to-zinc-900 p-6">
           <div className="md:grid md:grid-cols-3 md:gap-6">
             <div className="md:col-span-1">
-              <h3 className="text-lg font-medium leading-6 text-gray-900">Profile</h3>
-              <p className="mt-1 text-sm text-gray-500">
-                Your Personal Information
+              <h3 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <User className="h-4 w-4 text-slate-400" />
+                Personal Information
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+                Your account profile details
               </p>
             </div>
             <div className="mt-5 md:mt-0 md:col-span-2">
               {error && (
-                <div className="mb-4 bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded">
+                <div className="mb-4 bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-xl text-xs">
                   {error}
                 </div>
               )}
               {success && (
-                <div className="mb-4 bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded">
+                <div className="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-xl text-xs">
                   {success}
                 </div>
               )}
               <form onSubmit={handleSubmit}>
-                <div className="grid grid-cols-6 gap-6">
+                <div className="grid grid-cols-6 gap-4">
                   <div className="col-span-6 sm:col-span-4">
-                    <label htmlFor="name" className="block text-sm font-medium text-gray-700">
+                    <label htmlFor="name" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                       Name
                     </label>
                     <input
@@ -144,12 +156,12 @@ function ProfilePage() {
                       value={formData.name}
                       onChange={handleChange}
                       disabled={!isEditing}
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                      className="input-field disabled:bg-slate-50/80 dark:disabled:bg-zinc-950/40"
                     />
                   </div>
 
                   <div className="col-span-6 sm:col-span-4">
-                    <label htmlFor="email" className="block text-sm font-medium text-gray-700">
+                    <label htmlFor="email" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                       Email
                     </label>
                     <input
@@ -159,14 +171,14 @@ function ProfilePage() {
                       value={formData.email}
                       onChange={handleChange}
                       disabled={!isEditing}
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                      className="input-field disabled:bg-slate-50/80 dark:disabled:bg-zinc-950/40"
                     />
                   </div>
 
                   {isEditing && (
                     <>
                       <div className="col-span-6 sm:col-span-4">
-                        <label htmlFor="currentPassword" className="block text-sm font-medium text-gray-700">
+                        <label htmlFor="currentPassword" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                           Current Password
                         </label>
                         <input
@@ -175,12 +187,12 @@ function ProfilePage() {
                           id="currentPassword"
                           value={formData.currentPassword}
                           onChange={handleChange}
-                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                          className="input-field"
                         />
                       </div>
 
                       <div className="col-span-6 sm:col-span-4">
-                        <label htmlFor="newPassword" className="block text-sm font-medium text-gray-700">
+                        <label htmlFor="newPassword" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                           New Password
                         </label>
                         <input
@@ -189,12 +201,12 @@ function ProfilePage() {
                           id="newPassword"
                           value={formData.newPassword}
                           onChange={handleChange}
-                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                          className="input-field"
                         />
                       </div>
 
                       <div className="col-span-6 sm:col-span-4">
-                        <label htmlFor="confirmPassword" className="block text-sm font-medium text-gray-700">
+                        <label htmlFor="confirmPassword" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                           Confirm New Password
                         </label>
                         <input
@@ -203,40 +215,12 @@ function ProfilePage() {
                           id="confirmPassword"
                           value={formData.confirmPassword}
                           onChange={handleChange}
-                          className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                          className="input-field"
                         />
                       </div>
                     </>
                   )}
                 </div>
-
-                {/* <div className="mt-6 flex justify-end space-x-3">
-                  {!isEditing ? (
-                    <button
-                      type="button"
-                      onClick={() => setIsEditing(true)}
-                      className="bg-blue-600 text-white py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-                    >
-                      Edit Profile
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setIsEditing(false)}
-                        className="bg-white py-2 px-4 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="bg-blue-600 text-white py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-                      >
-                        Save Changes
-                      </button>
-                    </>
-                  )}
-                </div> */}
               </form>
             </div>
           </div>

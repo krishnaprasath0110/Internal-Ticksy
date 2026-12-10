@@ -3,6 +3,7 @@ import { getDepartments, createDepartment, updateDepartment, deleteDepartment } 
 import DepartmentForm from '../../components/departments/DepartmentForm';
 import Modal from '../../components/common/Modal';
 import { toast } from 'react-toastify';
+import { Building2, Plus, Pencil, Trash2, Clock } from 'lucide-react';
 
 const DepartmentsPage = () => {
   const [departments, setDepartments] = useState([]);
@@ -67,53 +68,77 @@ const DepartmentsPage = () => {
   };
 
   if (loading) {
-    return <div>Loading...</div>;
+    return (
+      <div className="flex justify-center items-center h-64">
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-zinc-700 dark:border-t-white" />
+      </div>
+    );
   }
 
   return (
-    <div className="container mx-auto px-4 py-8">
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-gray-900">Departments</h1>
+    <div className="px-4 py-5 sm:px-7 sm:py-6 space-y-5">
+      <div className="flex flex-wrap justify-between items-center gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Departments
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+            Organize support routing queues and department-level SLA targets
+          </p>
+        </div>
         <button
+          type="button"
           onClick={handleCreate}
-          className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
+          className="btn-black"
         >
+          <Plus className="h-3.5 w-3.5" />
           Add Department
         </button>
       </div>
 
-      <div className="bg-white shadow overflow-hidden sm:rounded-md">
+      <div className="surface-card overflow-hidden">
         {departments.length === 0 ? (
-          <div className="p-8 text-center text-sm text-gray-500">
+          <div className="p-10 text-center text-xs text-slate-500 dark:text-zinc-400">
+            <Building2 className="h-6 w-6 mx-auto mb-2 text-slate-400" />
             No departments configured yet. Click <strong>Add Department</strong> to create your first department.
           </div>
         ) : (
-          <ul className="divide-y divide-gray-200">
+          <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
             {departments.map((department) => (
-              <li key={department.id} className="px-6 py-4">
-                <div className="flex items-center justify-between">
-                  <div>
+              <li
+                key={department.id}
+                className="dialer-row px-5 py-4 sm:px-6 hover:bg-slate-50/80 dark:hover:bg-zinc-800/40"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="min-w-0">
                     <div className="flex items-center gap-2.5 flex-wrap">
-                      <h2 className="text-lg font-medium text-gray-900">{department.name}</h2>
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{department.name}</h2>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-900">
+                        <Clock className="h-3 w-3" />
                         {department.tat_hours
                           ? `TAT: ${department.tat_hours}h (Med @ ${department.tat_hours}h • High/Breach @ ${department.tat_hours * 2}h)`
                           : 'Global SLA'}
                       </span>
                     </div>
-                    <p className="text-sm text-gray-500">{department.description}</p>
+                    {department.description && (
+                      <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">{department.description}</p>
+                    )}
                   </div>
-                  <div className="flex space-x-4">
+                  <div className="flex items-center gap-2">
                     <button
+                      type="button"
                       onClick={() => handleEdit(department)}
-                      className="text-indigo-600 hover:text-indigo-900"
+                      className="btn-black !px-2.5 !py-1 text-[11px]"
                     >
+                      <Pencil className="h-3 w-3" />
                       Edit
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleDelete(department.id)}
-                      className="text-red-600 hover:text-red-900"
+                      className="btn-danger !px-2.5 !py-1 text-[11px]"
                     >
+                      <Trash2 className="h-3 w-3" />
                       Delete
                     </button>
                   </div>

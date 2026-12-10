@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'react-toastify';
+import { Mail, Plus, RefreshCw, Pencil, Trash2, Power } from 'lucide-react';
+import Modal from '../../components/common/Modal';
 import { supportEmailService } from '../../services/supportEmail';
 
 const EMPTY_FORM = {
@@ -136,209 +138,228 @@ const SupportEmailsPage = () => {
   };
 
   return (
-    <div className="container mx-auto px-4 py-6 max-w-6xl">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+    <div className="px-4 py-5 sm:px-7 sm:py-6 max-w-6xl mx-auto space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Official Support Email Accounts</h1>
-          <p className="text-sm text-gray-500 mt-1">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Official Support Email Accounts
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
             Incoming complaint emails sent to these addresses automatically create Stage 1 Initial Triage tickets.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <button
+            type="button"
             onClick={handlePollNow}
             disabled={polling}
-            className="px-4 py-2 text-sm font-medium border border-indigo-300 text-indigo-700 bg-indigo-50 rounded-md hover:bg-indigo-100 disabled:opacity-50"
+            className="btn-secondary"
           >
+            <RefreshCw className={`h-3.5 w-3.5 ${polling ? 'animate-spin' : ''}`} />
             {polling ? 'Polling...' : 'Poll Now'}
           </button>
           <button
+            type="button"
             onClick={openCreate}
-            className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
+            className="btn-black"
           >
-            + Add Support Inbox
+            <Plus className="h-3.5 w-3.5" />
+            Add Support Inbox
           </button>
         </div>
       </div>
 
       {loading ? (
-        <div className="py-12 text-center text-gray-500">Loading configured inboxes...</div>
+        <div className="py-12 flex justify-center">
+          <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-zinc-700 dark:border-t-white" />
+        </div>
       ) : accounts.length === 0 ? (
-        <div className="bg-white rounded-lg shadow border border-gray-200 p-8 text-center text-gray-500">
+        <div className="surface-card p-10 text-center text-xs text-slate-500 dark:text-zinc-400">
+          <Mail className="h-6 w-6 mx-auto mb-2 text-slate-400" />
           No official support email accounts configured yet. Add 2–3 company support inboxes to begin email ingestion.
         </div>
       ) : (
-        <div className="bg-white shadow rounded-lg border border-gray-200 overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200 text-sm">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-5 py-3 text-left font-medium text-gray-500 uppercase text-xs">Inbox Label</th>
-                <th className="px-5 py-3 text-left font-medium text-gray-500 uppercase text-xs">Support Email</th>
-                <th className="px-5 py-3 text-left font-medium text-gray-500 uppercase text-xs">IMAP Server</th>
-                <th className="px-5 py-3 text-left font-medium text-gray-500 uppercase text-xs">Last Polled</th>
-                <th className="px-5 py-3 text-left font-medium text-gray-500 uppercase text-xs">Status</th>
-                <th className="px-5 py-3 text-right font-medium text-gray-500 uppercase text-xs">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-200">
-              {accounts.map((acc) => (
-                <tr key={acc.id}>
-                  <td className="px-5 py-4 font-semibold text-gray-900">{acc.display_name || acc.email_address}</td>
-                  <td className="px-5 py-4 text-gray-700">{acc.email_address}</td>
-                  <td className="px-5 py-4 text-gray-500">
-                    {acc.imap_host}:{acc.imap_port} {acc.use_ssl ? '(SSL)' : ''}
-                  </td>
-                  <td className="px-5 py-4 text-gray-500">
-                    {acc.last_checked_at ? new Date(acc.last_checked_at).toLocaleString() : 'Never'}
-                  </td>
-                  <td className="px-5 py-4">
-                    <span
-                      className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                        acc.is_active ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'
-                      }`}
-                    >
-                      {acc.is_active ? 'Active' : 'Paused'}
-                    </span>
-                  </td>
-                  <td className="px-5 py-4 text-right space-x-3">
-                    <button
-                      onClick={() => openEdit(acc)}
-                      className="text-indigo-600 hover:text-indigo-900 font-medium"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => handleToggleActive(acc)}
-                      className="text-amber-600 hover:text-amber-900 font-medium"
-                    >
-                      {acc.is_active ? 'Pause' : 'Activate'}
-                    </button>
-                    <button
-                      onClick={() => handleDelete(acc)}
-                      className="text-red-600 hover:text-red-900 font-medium"
-                    >
-                      Delete
-                    </button>
-                  </td>
+        <div className="surface-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200/80 dark:divide-zinc-800 text-xs">
+              <thead className="bg-slate-50/80 dark:bg-zinc-950/60">
+                <tr>
+                  <th className="px-5 py-3 text-left font-semibold text-slate-500 uppercase tracking-wider text-[11px]">Inbox Label</th>
+                  <th className="px-5 py-3 text-left font-semibold text-slate-500 uppercase tracking-wider text-[11px]">Support Email</th>
+                  <th className="px-5 py-3 text-left font-semibold text-slate-500 uppercase tracking-wider text-[11px]">IMAP Server</th>
+                  <th className="px-5 py-3 text-left font-semibold text-slate-500 uppercase tracking-wider text-[11px]">Last Polled</th>
+                  <th className="px-5 py-3 text-left font-semibold text-slate-500 uppercase tracking-wider text-[11px]">Status</th>
+                  <th className="px-5 py-3 text-right font-semibold text-slate-500 uppercase tracking-wider text-[11px]">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-xl max-w-lg w-full p-6">
-            <h2 className="text-lg font-semibold text-gray-900 mb-4">
-              {editing ? 'Edit Support Email Account' : 'Add Official Support Email'}
-            </h2>
-            <form onSubmit={handleSave} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Inbox Label</label>
-                <input
-                  type="text"
-                  value={form.display_name}
-                  onChange={(e) => setForm({ ...form, display_name: e.target.value })}
-                  placeholder="e.g. Student Support Primary"
-                  required
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Email Address</label>
-                <input
-                  type="email"
-                  value={form.email_address}
-                  onChange={(e) => setForm({ ...form, email_address: e.target.value, imap_username: e.target.value })}
-                  placeholder="support@company.com"
-                  required
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
-                />
-              </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">IMAP Host</label>
-                  <input
-                    type="text"
-                    value={form.imap_host}
-                    onChange={(e) => setForm({ ...form, imap_host: e.target.value })}
-                    required
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Port</label>
-                  <input
-                    type="number"
-                    value={form.imap_port}
-                    onChange={(e) => setForm({ ...form, imap_port: e.target.value })}
-                    required
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">IMAP Username</label>
-                <input
-                  type="text"
-                  value={form.imap_username}
-                  onChange={(e) => setForm({ ...form, imap_username: e.target.value })}
-                  required
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  {editing ? 'IMAP Password / App Password (leave blank to keep existing)' : 'IMAP Password / App Password'}
-                </label>
-                <input
-                  type="password"
-                  value={form.imap_password}
-                  onChange={(e) => setForm({ ...form, imap_password: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
-                />
-              </div>
-              <div className="flex items-center gap-6">
-                <label className="inline-flex items-center text-sm text-gray-700">
-                  <input
-                    type="checkbox"
-                    checked={form.use_ssl}
-                    onChange={(e) => setForm({ ...form, use_ssl: e.target.checked })}
-                    className="mr-2"
-                  />
-                  Use SSL
-                </label>
-                <label className="inline-flex items-center text-sm text-gray-700">
-                  <input
-                    type="checkbox"
-                    checked={form.is_active}
-                    onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
-                    className="mr-2"
-                  />
-                  Active Polling
-                </label>
-              </div>
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 border border-gray-300 rounded-md text-sm"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {saving ? 'Saving...' : editing ? 'Update Inbox' : 'Create Inbox'}
-                </button>
-              </div>
-            </form>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 bg-white dark:bg-zinc-900">
+                {accounts.map((acc) => (
+                  <tr key={acc.id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                    <td className="px-5 py-4 font-semibold text-slate-900 dark:text-zinc-100">{acc.display_name || acc.email_address}</td>
+                    <td className="px-5 py-4 text-slate-700 dark:text-zinc-300">{acc.email_address}</td>
+                    <td className="px-5 py-4 text-slate-500 dark:text-zinc-400">
+                      {acc.imap_host}:{acc.imap_port} {acc.use_ssl ? '(SSL)' : ''}
+                    </td>
+                    <td className="px-5 py-4 text-slate-500 dark:text-zinc-400 tabular-nums">
+                      {acc.last_checked_at ? new Date(acc.last_checked_at).toLocaleString() : 'Never'}
+                    </td>
+                    <td className="px-5 py-4">
+                      <span
+                        className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                          acc.is_active
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                        }`}
+                      >
+                        {acc.is_active ? 'Active' : 'Paused'}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(acc)}
+                          className="btn-black !px-2.5 !py-1 text-[11px]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleActive(acc)}
+                          className="btn-secondary !px-2.5 !py-1 text-[11px]"
+                        >
+                          <Power className="h-3 w-3" />
+                          {acc.is_active ? 'Pause' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(acc)}
+                          className="btn-danger !px-2.5 !py-1 text-[11px]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
+
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editing ? 'Edit Support Email Account' : 'Add Official Support Email'}
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleSave} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Inbox Label</label>
+            <input
+              type="text"
+              value={form.display_name}
+              onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+              placeholder="e.g. Student Support Primary"
+              required
+              className="input-field"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Email Address</label>
+            <input
+              type="email"
+              value={form.email_address}
+              onChange={(e) => setForm({ ...form, email_address: e.target.value, imap_username: e.target.value })}
+              placeholder="support@company.com"
+              required
+              className="input-field"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="col-span-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">IMAP Host</label>
+              <input
+                type="text"
+                value={form.imap_host}
+                onChange={(e) => setForm({ ...form, imap_host: e.target.value })}
+                required
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Port</label>
+              <input
+                type="number"
+                value={form.imap_port}
+                onChange={(e) => setForm({ ...form, imap_port: e.target.value })}
+                required
+                className="input-field"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">IMAP Username</label>
+            <input
+              type="text"
+              value={form.imap_username}
+              onChange={(e) => setForm({ ...form, imap_username: e.target.value })}
+              required
+              className="input-field"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
+              {editing ? 'IMAP Password / App Password (leave blank to keep existing)' : 'IMAP Password / App Password'}
+            </label>
+            <input
+              type="password"
+              value={form.imap_password}
+              onChange={(e) => setForm({ ...form, imap_password: e.target.value })}
+              className="input-field"
+            />
+          </div>
+          <div className="flex items-center gap-6">
+            <label className="inline-flex items-center text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.use_ssl}
+                onChange={(e) => setForm({ ...form, use_ssl: e.target.checked })}
+                className="mr-2 h-4 w-4 accent-[#111827] rounded"
+              />
+              Use SSL
+            </label>
+            <label className="inline-flex items-center text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.is_active}
+                onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
+                className="mr-2 h-4 w-4 accent-[#111827] rounded"
+              />
+              Active Polling
+            </label>
+          </div>
+          <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(false)}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="btn-black"
+            >
+              {saving ? 'Saving...' : editing ? 'Update Inbox' : 'Create Inbox'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

@@ -28,9 +28,9 @@ const DepartmentForm = ({ department, onSubmit, onCancel }) => {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
+    <form onSubmit={handleSubmit} className="space-y-4">
       <div>
-        <label htmlFor="name" className="block text-sm font-medium text-gray-700">
+        <label htmlFor="name" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
           Name
         </label>
         <input
@@ -40,12 +40,12 @@ const DepartmentForm = ({ department, onSubmit, onCancel }) => {
           required
           value={formData.name}
           onChange={handleChange}
-          className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+          className="input-field"
         />
       </div>
 
       <div>
-        <label htmlFor="description" className="block text-sm font-medium text-gray-700">
+        <label htmlFor="description" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
           Description
         </label>
         <textarea
@@ -54,12 +54,12 @@ const DepartmentForm = ({ department, onSubmit, onCancel }) => {
           rows={3}
           value={formData.description}
           onChange={handleChange}
-          className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+          className="input-field"
         />
       </div>
 
       <div>
-        <label htmlFor="tat_hours" className="block text-sm font-medium text-gray-700">
+        <label htmlFor="tat_hours" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
           Department TAT (Hours)
         </label>
         <input
@@ -71,24 +71,24 @@ const DepartmentForm = ({ department, onSubmit, onCancel }) => {
           placeholder="e.g. 6 (leave blank for global SLA)"
           value={formData.tat_hours}
           onChange={handleChange}
-          className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+          className="input-field"
         />
-        <p className="mt-1 text-xs text-gray-500">
+        <p className="mt-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
           Stage 1 starts at Low. After 1&times; TAT hours: Low &rarr; Medium. After 2&times; TAT hours: Medium &rarr; High (Overbreached).
         </p>
       </div>
 
-      <div className="flex justify-end space-x-4">
+      <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-zinc-800">
         <button
           type="button"
           onClick={onCancel}
-          className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+          className="btn-secondary"
         >
           Cancel
         </button>
         <button
           type="submit"
-          className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 border border-transparent rounded-md hover:bg-indigo-700"
+          className="btn-black"
         >
           {department ? 'Update' : 'Create'}
         </button>

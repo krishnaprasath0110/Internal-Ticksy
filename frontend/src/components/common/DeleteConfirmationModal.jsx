@@ -1,83 +1,74 @@
-import React, { Fragment } from 'react';
-import { Dialog, Transition } from '@headlessui/react';
-import { ExclamationIcon } from '@heroicons/react/outline';
+import React, { useEffect } from 'react';
+import { AnimatePresence, m } from 'framer-motion';
+import { AlertTriangle, Trash2 } from 'lucide-react';
 
 const DeleteConfirmationModal = ({ isOpen, onClose, onConfirm, title, message }) => {
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKey = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose]);
+
   return (
-    <Transition appear show={isOpen} as={Fragment}>
-      <Dialog
-        as="div"
-        className="fixed inset-0 z-50 overflow-y-auto"
-        onClose={onClose}
-      >
-        <div className="min-h-screen px-4 text-center">
-          <Transition.Child
-            as={Fragment}
-            enter="ease-out duration-300"
-            enterFrom="opacity-0"
-            enterTo="opacity-100"
-            leave="ease-in duration-200"
-            leaveFrom="opacity-100"
-            leaveTo="opacity-0"
+    <AnimatePresence>
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <m.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            onClick={onClose}
+            className="fixed inset-0 bg-gray-900/35 backdrop-blur-[2px]"
+          />
+
+          <m.div
+            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 6 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="relative z-10 w-full max-w-md rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 text-left shadow-popover"
           >
-            <Dialog.Overlay className="fixed inset-0 bg-black bg-opacity-30" />
-          </Transition.Child>
-
-          <span
-            className="inline-block h-screen align-middle"
-            aria-hidden="true"
-          >
-            &#8203;
-          </span>
-
-          <Transition.Child
-            as={Fragment}
-            enter="ease-out duration-300"
-            enterFrom="opacity-0 scale-95"
-            enterTo="opacity-100 scale-100"
-            leave="ease-in duration-200"
-            leaveFrom="opacity-100 scale-100"
-            leaveTo="opacity-0 scale-95"
-          >
-            <div className="inline-block w-full max-w-md p-6 my-8 overflow-hidden text-left align-middle transition-all transform bg-white shadow-xl rounded-2xl">
-              <div className="flex items-center justify-center w-12 h-12 mx-auto bg-red-100 rounded-full">
-                <ExclamationIcon className="w-6 h-6 text-red-600" />
-              </div>
-
-              <Dialog.Title
-                as="h3"
-                className="mt-4 text-lg font-medium leading-6 text-center text-gray-900"
-              >
-                {title}
-              </Dialog.Title>
-
-              <div className="mt-2">
-                <p className="text-sm text-center text-gray-500">
-                  {message}
-                </p>
-              </div>
-
-              <div className="mt-6 flex justify-center space-x-4">
-                <button
-                  type="button"
-                  className="inline-flex justify-center px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 border border-transparent rounded-md hover:bg-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-gray-500"
-                  onClick={onClose}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="inline-flex justify-center px-4 py-2 text-sm font-medium text-white bg-red-600 border border-transparent rounded-md hover:bg-red-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-red-500"
-                  onClick={onConfirm}
-                >
-                  Delete
-                </button>
-              </div>
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-red-50 dark:bg-red-950/60">
+              <AlertTriangle className="h-5 w-5 text-red-600 dark:text-red-400" />
             </div>
-          </Transition.Child>
+
+            <h3 className="mt-4 text-center text-base font-semibold text-gray-900 dark:text-gray-100">
+              {title}
+            </h3>
+
+            <p className="mt-1.5 text-center text-sm text-gray-500 dark:text-gray-400">
+              {message}
+            </p>
+
+            <div className="mt-6 flex justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={onConfirm}
+                className="btn-danger"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete
+              </button>
+            </div>
+          </m.div>
         </div>
-      </Dialog>
-    </Transition>
+      )}
+    </AnimatePresence>
   );
 };
 

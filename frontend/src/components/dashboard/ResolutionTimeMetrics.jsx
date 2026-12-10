@@ -1,75 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Box,
-  Typography,
-  Card,
-  CardContent,
-  LinearProgress,
-  Chip,
-  useTheme,
-  Fade,
-} from '@mui/material';
+import { m } from 'framer-motion';
+import { Clock } from 'lucide-react';
 import { dashboardService } from '../../services/dashboard';
 
-const FRT_BUCKETS = [
-  {
-    key: 'frt_low',
-    label: 'Low',
-    description: 'Less than 12 hours without first response',
-    color: '#22c55e',
-    bgColor: '#ecfdf5',
-  },
-  {
-    key: 'frt_medium',
-    label: 'Medium',
-    description: '12–20 hours without first response',
-    color: '#d97706',
-    bgColor: '#fffbeb',
-  },
-  {
-    key: 'frt_high',
-    label: 'High',
-    description: '20–24 hours without first response',
-    color: '#f97316',
-    bgColor: '#fff7ed',
-  },
-  {
-    key: 'frt_breached',
-    label: 'Breached',
-    description: 'More than 24 hours without first response',
-    color: '#dc2626',
-    bgColor: '#fef2f2',
-  },
-];
-
 const ResolutionTimeMetrics = ({ programId = '', batchId = '' }) => {
-  const programBatchFilters = { programId, batchId };
   const navigate = useNavigate();
-  const theme = useTheme();
-  const isDarkMode = theme.palette.mode === 'dark';
-
   const [openMetrics, setOpenMetrics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    fetchOpenMetrics();
-  }, [programId, batchId]);
-
-  const fetchOpenMetrics = async () => {
+  const fetchOpenMetrics = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const data = await dashboardService.getOpenTicketAgeingMetrics(null, null, programBatchFilters);
+      const data = await dashboardService.getOpenTicketAgeingMetrics(null, null, { programId, batchId });
       setOpenMetrics(data);
-    } catch (err) {
-      console.error('Error fetching open ticket ageing metrics:', err);
-      setError('Failed to load ticket analysis metrics');
+    } catch {
+      setError('Failed to load open ticket analysis');
     } finally {
       setLoading(false);
     }
-  };
+  }, [programId, batchId]);
+
+  useEffect(() => {
+    fetchOpenMetrics();
+  }, [fetchOpenMetrics]);
 
   const handleStatusClick = (status) => {
     const params = new URLSearchParams();
@@ -85,172 +41,149 @@ const ResolutionTimeMetrics = ({ programId = '', batchId = '' }) => {
     const count = openMetrics?.[bucketKey] || 0;
     if (count <= 0) return;
     const bucket = bucketKey.replace('frt_', '');
-    const params = new URLSearchParams({
-      status: 'open,in-progress',
-      frt_bucket: bucket,
-    });
+    const params = new URLSearchParams({ status: 'open,in-progress', frt_bucket: bucket });
     if (programId) params.set('program_id', programId);
     if (batchId) params.set('batch_id', batchId);
     navigate(`/tickets?${params.toString()}`);
   };
 
-  const frtPercentage = (count) => {
-    const total = openMetrics?.total_active || 0;
-    return total > 0 ? Math.round((count / total) * 100) : 0;
-  };
-
   if (loading && !openMetrics) {
     return (
-      <Card sx={{ borderRadius: 2, boxShadow: '0 4px 12px 0 rgba(0,0,0,0.05)' }}>
-        <CardContent>
-          <Typography variant="h6" gutterBottom>Open Ticket Analysis</Typography>
-          <LinearProgress />
-        </CardContent>
-      </Card>
+      <div className="rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 animate-pulse">
+        <div className="h-4 w-40 rounded bg-gray-200 dark:bg-gray-800 mb-4" />
+        <div className="grid grid-cols-2 gap-3">
+          {[...Array(4)].map((_, i) => (
+            <div key={i} className="h-24 rounded-xl bg-gray-100 dark:bg-gray-800/70" />
+          ))}
+        </div>
+      </div>
     );
   }
 
   if (error) {
     return (
-      <Card sx={{ borderRadius: 2, boxShadow: '0 4px 12px 0 rgba(0,0,0,0.05)' }}>
-        <CardContent>
-          <Typography variant="h6" color="error">{error}</Typography>
-        </CardContent>
-      </Card>
+      <div className="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/60 dark:bg-rose-950/30 p-6 text-xs text-rose-700 dark:text-rose-300">
+        {error}
+      </div>
     );
   }
 
   if (!openMetrics) return null;
 
-  const thresholds = openMetrics?.thresholds || {};
+  const totalActive = openMetrics.total_active || 0;
+  const thresholds = openMetrics.thresholds || {};
   const lowMax = thresholds.low_max ?? 12;
   const medMax = thresholds.medium_max ?? 20;
   const highMax = thresholds.high_max ?? 24;
 
-  const dynamicFrtBuckets = [
+  const buckets = [
     {
-      ...FRT_BUCKETS[0],
-      description: `0–${lowMax} hours without first response`,
+      key: 'frt_low',
+      label: 'Low',
+      hint: `0–${lowMax}h without reply`,
+      dot: 'bg-emerald-500',
+      bar: 'bg-emerald-500',
+      text: 'text-emerald-700 dark:text-emerald-300',
     },
     {
-      ...FRT_BUCKETS[1],
-      description: `${lowMax}–${medMax} hours without first response`,
+      key: 'frt_medium',
+      label: 'Medium',
+      hint: `${lowMax}–${medMax}h without reply`,
+      dot: 'bg-amber-500',
+      bar: 'bg-amber-500',
+      text: 'text-amber-700 dark:text-amber-300',
     },
     {
-      ...FRT_BUCKETS[2],
-      description: `${medMax}–${highMax} hours without first response`,
+      key: 'frt_high',
+      label: 'High',
+      hint: `${medMax}–${highMax}h without reply`,
+      dot: 'bg-orange-500',
+      bar: 'bg-orange-500',
+      text: 'text-orange-700 dark:text-orange-300',
     },
     {
-      ...FRT_BUCKETS[3],
-      description: `More than ${highMax} hours without first response`,
+      key: 'frt_breached',
+      label: 'Breached',
+      hint: `Over ${highMax}h without reply`,
+      dot: 'bg-rose-500',
+      bar: 'bg-rose-500',
+      text: 'text-rose-700 dark:text-rose-300',
     },
   ];
 
   return (
-    <Fade in>
-      <Card
-        sx={{
-          borderRadius: 2,
-          boxShadow: '0 4px 12px 0 rgba(0,0,0,0.05)',
-          border: '1px solid #e6e9f0',
-          maxHeight: 320,
-          display: 'flex',
-          flexDirection: 'column',
-        }}
-      >
-        <CardContent sx={{ p: 3, pb: 2, flexShrink: 0 }}>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
-            <Typography variant="h6" sx={{ fontWeight: 600, color: isDarkMode ? '#fff' : '#111827' }}>
-              Open Ticket Analysis
-            </Typography>
-            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-              <Chip
-                label={`${openMetrics.open} Open`}
-                onClick={() => openMetrics.open > 0 && handleStatusClick('open')}
-                sx={{ bgcolor: '#ff9800', color: '#fff', fontWeight: 600, cursor: openMetrics.open > 0 ? 'pointer' : 'default' }}
-              />
-              <Chip
-                label={`${openMetrics.in_progress} In Progress`}
-                onClick={() => openMetrics.in_progress > 0 && handleStatusClick('in-progress')}
-                sx={{ bgcolor: '#2196f3', color: '#fff', fontWeight: 600, cursor: openMetrics.in_progress > 0 ? 'pointer' : 'default' }}
-              />
-              <Chip
-                label={`${openMetrics.total_active} Total Active`}
-                onClick={() => openMetrics.total_active > 0 && handleStatusClick('active')}
-                sx={{ bgcolor: '#f97316', color: '#fff', fontWeight: 600, cursor: openMetrics.total_active > 0 ? 'pointer' : 'default' }}
-              />
-            </Box>
-          </Box>
-        </CardContent>
+    <m.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className="surface-card flex flex-col h-full p-5 sm:p-6"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
+        <div>
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
+              Open Ticket FRT Ageing
+            </h2>
+          </div>
+          <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+            Active tickets awaiting first response
+          </p>
+        </div>
 
-        <Box
-          sx={{
-            px: 3,
-            pb: 3,
-            overflowY: 'auto',
-            flex: 1,
-            '&::-webkit-scrollbar': { width: '6px' },
-            '&::-webkit-scrollbar-thumb': { background: isDarkMode ? 'rgba(255,255,255,0.3)' : '#8b92aa', borderRadius: '3px' },
-          }}
-        >
-          <Typography variant="subtitle2" sx={{ fontWeight: 600, color: isDarkMode ? '#fff' : '#111827', mb: 1.5 }}>
-            First Response Time (FRT)
-          </Typography>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' }, gap: 1.5 }}>
-            {dynamicFrtBuckets.map((bucket) => {
-              const count = openMetrics[bucket.key] || 0;
-              const pct = frtPercentage(count);
-              return (
-                <Box
-                  key={bucket.key}
-                  onClick={() => handleFrtBucketClick(bucket.key)}
-                  sx={{
-                    p: 2,
-                    borderRadius: 2,
-                    borderLeft: `4px solid ${bucket.color}`,
-                    bgcolor: isDarkMode ? 'rgba(255,255,255,0.02)' : bucket.bgColor,
-                    border: `1px solid ${isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)'}`,
-                    borderLeftWidth: 4,
-                    borderLeftColor: bucket.color,
-                    cursor: count > 0 ? 'pointer' : 'default',
-                    transition: 'all 0.2s',
-                    '&:hover': count > 0 ? {
-                      transform: 'translateY(-2px)',
-                      boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
-                    } : {},
-                  }}
-                >
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-                    <Typography variant="body2" sx={{ fontWeight: 700, color: bucket.color }}>
-                      {bucket.label}
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: isDarkMode ? 'rgba(255,255,255,0.6)' : '#6b7280' }}>
-                      {pct}%
-                    </Typography>
-                  </Box>
-                  <Typography variant="h5" sx={{ fontWeight: 700, color: isDarkMode ? '#fff' : '#111827', mb: 0.5 }}>
-                    {count}
-                  </Typography>
-                  <Typography variant="caption" sx={{ color: isDarkMode ? 'rgba(255,255,255,0.6)' : '#6b7280', display: 'block', mb: 1, lineHeight: 1.4 }}>
-                    {bucket.description}
-                  </Typography>
-                  <LinearProgress
-                    variant="determinate"
-                    value={pct}
-                    sx={{
-                      height: 4,
-                      borderRadius: 2,
-                      bgcolor: `${bucket.color}20`,
-                      '& .MuiLinearProgress-bar': { bgcolor: bucket.color, borderRadius: 2 },
-                    }}
-                  />
-                </Box>
-              );
-            })}
-          </Box>
-        </Box>
-      </Card>
-    </Fade>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openMetrics.open > 0 && handleStatusClick('open')}
+            className="rounded-full bg-gray-100 dark:bg-gray-800 px-2.5 py-0.5 text-[11px] font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors tabular-nums"
+          >
+            {openMetrics.open} Open
+          </button>
+          <button
+            type="button"
+            onClick={() => openMetrics.in_progress > 0 && handleStatusClick('in-progress')}
+            className="rounded-full bg-gray-100 dark:bg-gray-800 px-2.5 py-0.5 text-[11px] font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors tabular-nums"
+          >
+            {openMetrics.in_progress} In Progress
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+        {buckets.map((b) => {
+          const count = openMetrics[b.key] || 0;
+          const pct = totalActive > 0 ? Math.round((count / totalActive) * 100) : 0;
+          return (
+            <button
+              key={b.key}
+              type="button"
+              disabled={count <= 0}
+              onClick={() => handleFrtBucketClick(b.key)}
+              className={`text-left rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-gradient-to-br from-slate-50/70 to-white dark:from-zinc-950/60 dark:to-zinc-900 p-4 sm:p-5 shadow-subtle transition-all ${
+                count > 0
+                  ? 'hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-card active:scale-[0.99] cursor-pointer'
+                  : 'opacity-75 cursor-default'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${b.text}`}>
+                  <span className={`h-2 w-2 rounded-full ${b.dot}`} />
+                  {b.label}
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 tabular-nums">{pct}%</span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white tabular-nums">
+                {count}
+              </div>
+              <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">{b.hint}</div>
+              <div className="mt-3 h-1 w-full rounded-full bg-gray-200/80 dark:bg-gray-800 overflow-hidden">
+                <div className={`h-full rounded-full ${b.bar} transition-all duration-300`} style={{ width: `${pct}%` }} />
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </m.div>
   );
 };
 

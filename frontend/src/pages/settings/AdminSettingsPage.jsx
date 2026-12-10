@@ -1,6 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'react-toastify';
+import {
+  ShieldCheck,
+  Timer,
+  Mail,
+  Archive,
+  Tag,
+  Play,
+  ArrowRight,
+  RefreshCw,
+} from 'lucide-react';
 import api from '../../services/api';
 import { getSystemSettings, updateSystemSettings, runMaintenanceNow } from '../../services/settings';
 
@@ -146,17 +156,19 @@ const AdminSettingsPage = () => {
   if (loading) {
     return (
       <div className="p-8 flex justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600" />
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-zinc-700 dark:border-t-white" />
       </div>
     );
   }
 
   return (
-    <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
+    <div className="px-4 py-5 sm:px-7 sm:py-6 max-w-5xl mx-auto space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">SLA, Escalation & Archive Settings</h1>
-          <p className="text-sm text-gray-500 mt-1">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            SLA, Escalation &amp; Archive Settings
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
             Configure ticket timing thresholds, priority escalation, and auto-archiving live without touching backend code.
           </p>
         </div>
@@ -164,30 +176,34 @@ const AdminSettingsPage = () => {
           type="button"
           onClick={handleRunMaintenance}
           disabled={runningMaintenance}
-          className="px-4 py-2 rounded-lg text-sm font-medium bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+          className="btn-secondary self-start sm:self-auto"
         >
+          <Play className="h-3.5 w-3.5" />
           {runningMaintenance ? 'Running Check...' : 'Run SLA & Archive Check Now'}
         </button>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-6">
+      <form onSubmit={handleSave} className="space-y-5">
         {/* SLA Aging Thresholds */}
-        <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-4">
-          <div className="flex items-start justify-between">
+        <div className="surface-card bg-gradient-to-br from-white via-white to-indigo-50/35 dark:from-zinc-900 dark:to-zinc-900 p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-gray-900">Ticket Resolution Aging (SLA Health)</h2>
-              <p className="text-sm text-gray-500">
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <ShieldCheck className="h-4 w-4 text-slate-400" />
+                Ticket Resolution Aging (SLA Health)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
                 Active tickets beyond the High limit (or a category&apos;s stricter TAT) are marked <strong>Overdue</strong> — tickets are <strong>never auto-closed</strong>.
               </p>
             </div>
-            <span className="px-2.5 py-1 text-xs font-medium rounded-full bg-green-50 text-green-700 border border-green-200">
+            <span className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900 shrink-0">
               No Auto-Close
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                 Low (0 to N hours)
               </label>
               <input
@@ -195,13 +211,13 @@ const AdminSettingsPage = () => {
                 min={1}
                 value={form.sla_low_max_hours}
                 onChange={(e) => handleNumberChange('sla_low_max_hours', e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                className="input-field"
                 required
               />
-              <p className="text-xs text-gray-400 mt-1">Default: 20 hrs</p>
+              <p className="text-[11px] text-slate-400 mt-1">Default: 20 hrs</p>
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                 Medium ({form.sla_low_max_hours || 0} to N hours)
               </label>
               <input
@@ -209,13 +225,13 @@ const AdminSettingsPage = () => {
                 min={2}
                 value={form.sla_medium_max_hours}
                 onChange={(e) => handleNumberChange('sla_medium_max_hours', e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                className="input-field"
                 required
               />
-              <p className="text-xs text-gray-400 mt-1">Default: 45 hrs</p>
+              <p className="text-[11px] text-slate-400 mt-1">Default: 45 hrs</p>
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                 High ({form.sla_medium_max_hours || 0} to N hours — Overdue after)
               </label>
               <input
@@ -223,10 +239,10 @@ const AdminSettingsPage = () => {
                 min={3}
                 value={form.sla_high_max_hours}
                 onChange={(e) => handleNumberChange('sla_high_max_hours', e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                className="input-field"
                 required
               />
-              <p className="text-xs text-gray-400 mt-1">Default: 70 hrs (&gt;{form.sla_high_max_hours || 70}h = Overdue)</p>
+              <p className="text-[11px] text-slate-400 mt-1">Default: 70 hrs (&gt;{form.sla_high_max_hours || 70}h = Overdue)</p>
             </div>
           </div>
 
@@ -235,17 +251,17 @@ const AdminSettingsPage = () => {
               type="checkbox"
               checked={form.auto_escalate_priority}
               onChange={(e) => setForm((p) => ({ ...p, auto_escalate_priority: e.target.checked }))}
-              className="h-4 w-4 text-indigo-600 rounded border-gray-300"
+              className="h-4 w-4 accent-[#111827] rounded border-slate-300"
             />
-            <span className="text-sm text-gray-700">
+            <span className="text-xs text-slate-700 dark:text-zinc-300">
               <strong>Auto-escalate ticket priority</strong> (Low → Medium → High) as active tickets cross these hour thresholds
             </span>
           </label>
 
-          <div className="pt-3 mt-2 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="pt-3 mt-2 border-t border-slate-100 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <p className="text-sm font-semibold text-gray-900">Auto-Escalate Overbreached Tickets</p>
-              <p className="text-xs text-gray-500">
+              <p className="text-xs font-semibold text-slate-900 dark:text-white">Auto-Escalate Overbreached Tickets</p>
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
                 When <strong>ON</strong>, overbreached tickets automatically escalate to <strong>High</strong> priority and send a single breach alert email exclusively to the ticket&apos;s assigned <strong>Department Manager</strong> (unassigned tickets never email General Managers or Admins). When <strong>OFF</strong>, manager escalation emails are suppressed.
               </p>
             </div>
@@ -269,7 +285,7 @@ const AdminSettingsPage = () => {
             >
               <span
                 className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                  form.auto_escalate_overbreached ? 'bg-indigo-600' : 'bg-gray-300'
+                  form.auto_escalate_overbreached ? 'bg-[#111827]' : 'bg-slate-300 dark:bg-zinc-700'
                 }`}
               >
                 <span
@@ -278,7 +294,7 @@ const AdminSettingsPage = () => {
                   }`}
                 />
               </span>
-              <span className="text-sm font-semibold text-gray-800">
+              <span className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
                 {form.auto_escalate_overbreached ? 'On' : 'Off'}
               </span>
             </button>
@@ -286,59 +302,65 @@ const AdminSettingsPage = () => {
         </div>
 
         {/* First Response Time (FRT) Thresholds */}
-        <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-4">
+        <div className="surface-card p-6 space-y-4">
           <div>
-            <h2 className="text-lg font-semibold text-gray-900">First Response Time (FRT) Thresholds</h2>
-            <p className="text-sm text-gray-500">
+            <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+              <Timer className="h-4 w-4 text-slate-400" />
+              First Response Time (FRT) Thresholds
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
               Controls the Low / Medium / High / Breached buckets shown in Dashboard &ldquo;Open Ticket Analysis&rdquo;.
             </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">FRT Low (0 to N hours)</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">FRT Low (0 to N hours)</label>
               <input
                 type="number"
                 min={1}
                 value={form.frt_low_max_hours}
                 onChange={(e) => handleNumberChange('frt_low_max_hours', e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                className="input-field"
                 required
               />
-              <p className="text-xs text-gray-400 mt-1">Default: 12 hrs</p>
+              <p className="text-[11px] text-slate-400 mt-1">Default: 12 hrs</p>
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">FRT Medium ({form.frt_low_max_hours || 0} to N hours)</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">FRT Medium ({form.frt_low_max_hours || 0} to N hours)</label>
               <input
                 type="number"
                 min={2}
                 value={form.frt_medium_max_hours}
                 onChange={(e) => handleNumberChange('frt_medium_max_hours', e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                className="input-field"
                 required
               />
-              <p className="text-xs text-gray-400 mt-1">Default: 20 hrs</p>
+              <p className="text-[11px] text-slate-400 mt-1">Default: 20 hrs</p>
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">FRT High ({form.frt_medium_max_hours || 0} to N hours — Breached after)</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">FRT High ({form.frt_medium_max_hours || 0} to N hours — Breached after)</label>
               <input
                 type="number"
                 min={3}
                 value={form.frt_high_max_hours}
                 onChange={(e) => handleNumberChange('frt_high_max_hours', e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                className="input-field"
                 required
               />
-              <p className="text-xs text-gray-400 mt-1">Default: 24 hrs</p>
+              <p className="text-[11px] text-slate-400 mt-1">Default: 24 hrs</p>
             </div>
           </div>
         </div>
 
         {/* Initial Ticket Email Notifications */}
-        <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm">
+        <div className="surface-card p-6">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-gray-900">Initial Ticket Email Notifications</h2>
-              <p className="text-sm text-gray-500">
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <Mail className="h-4 w-4 text-slate-400" />
+                Initial Ticket Email Notifications
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
                 When <strong>OFF</strong>, newly created or assigned tickets appear normally in agent dashboards without sending initial notification emails. When <strong>ON</strong>, agents receive initial notification emails when a ticket is assigned.
               </p>
             </div>
@@ -362,7 +384,7 @@ const AdminSettingsPage = () => {
             >
               <span
                 className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                  form.notify_initial_agents_email ? 'bg-indigo-600' : 'bg-gray-300'
+                  form.notify_initial_agents_email ? 'bg-[#111827]' : 'bg-slate-300 dark:bg-zinc-700'
                 }`}
               >
                 <span
@@ -371,33 +393,37 @@ const AdminSettingsPage = () => {
                   }`}
                 />
               </span>
-              <span className="text-sm font-semibold text-gray-800">
+              <span className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
                 {form.notify_initial_agents_email ? 'On' : 'Off'}
               </span>
             </button>
           </div>
-          <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between gap-3">
-            <span className="text-xs text-gray-500">
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-3">
+            <span className="text-xs text-slate-500 dark:text-zinc-400">
               Manually fetch unread emails from configured Microsoft Graph mailboxes now.
             </span>
             <button
               type="button"
               onClick={handlePollNow}
               disabled={polling}
-              className="px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="btn-black shrink-0"
             >
+              <RefreshCw className={`h-3.5 w-3.5 ${polling ? 'animate-spin' : ''}`} />
               {polling ? 'Polling...' : 'Poll Emails Now'}
             </button>
           </div>
         </div>
 
         {/* Auto-Archive Solved / Closed Tickets */}
-        <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-4">
+        <div className="surface-card p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-gray-900">Auto-Archive Solved / Closed Tickets</h2>
-              <p className="text-sm text-gray-500">
-                When <strong>OFF</strong>, closed &amp; resolved tickets stay visible in the main list. When <strong>ON</strong>, they move to <Link to="/tickets?scope=archived" className="text-indigo-600 hover:underline font-medium">Archived Records</Link> after the selected time — <strong>records are never deleted</strong> and can still be reopened or reassigned anytime.
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <Archive className="h-4 w-4 text-slate-400" />
+                Auto-Archive Solved / Closed Tickets
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+                When <strong>OFF</strong>, closed &amp; resolved tickets stay visible in the main list. When <strong>ON</strong>, they move to <Link to="/tickets?scope=archived" className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium">Archived Records</Link> after the selected time — <strong>records are never deleted</strong> and can still be reopened or reassigned anytime.
               </p>
             </div>
             <label className="inline-flex items-center gap-2 cursor-pointer flex-shrink-0">
@@ -405,18 +431,18 @@ const AdminSettingsPage = () => {
                 type="checkbox"
                 checked={form.auto_archive_enabled}
                 onChange={(e) => setForm((p) => ({ ...p, auto_archive_enabled: e.target.checked }))}
-                className="h-5 w-5 text-indigo-600 rounded border-gray-300"
+                className="h-4 w-4 accent-[#111827] rounded border-slate-300"
               />
-              <span className="text-sm font-semibold text-gray-800">
+              <span className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
                 {form.auto_archive_enabled ? 'Enabled' : 'Disabled (Off)'}
               </span>
             </label>
           </div>
 
           {form.auto_archive_enabled && (
-            <div className="pt-2 border-t border-gray-100 grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+            <div className="pt-3 border-t border-slate-100 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
               <div>
-                <label className="block text-xs font-medium text-gray-700 mb-1">
+                <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                   Archive solved/closed tickets after (hours)
                 </label>
                 <input
@@ -425,7 +451,7 @@ const AdminSettingsPage = () => {
                   max={8760}
                   value={form.auto_archive_after_hours}
                   onChange={(e) => handleNumberChange('auto_archive_after_hours', e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                  className="input-field"
                   required
                 />
               </div>
@@ -440,11 +466,11 @@ const AdminSettingsPage = () => {
                     key={preset.hrs}
                     type="button"
                     onClick={() => setForm((p) => ({ ...p, auto_archive_after_hours: preset.hrs }))}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium border ${
+                    className={
                       Number(form.auto_archive_after_hours) === preset.hrs
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
-                    }`}
+                        ? 'btn-black !px-3 !py-1.5'
+                        : 'btn-secondary !px-3 !py-1.5'
+                    }
                   >
                     {preset.label}
                   </button>
@@ -454,18 +480,18 @@ const AdminSettingsPage = () => {
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-3">
+        <div className="flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={loadSettings}
-            className="px-4 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50"
+            className="btn-secondary"
           >
             Reset Unsaved
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="px-6 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50"
+            className="btn-black"
           >
             {saving ? 'Saving...' : 'Save Settings'}
           </button>
@@ -473,18 +499,22 @@ const AdminSettingsPage = () => {
       </form>
 
       {/* Per-Category TAT Management */}
-      <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="surface-card bg-gradient-to-r from-white via-white to-slate-50/90 dark:from-zinc-900 dark:to-zinc-900 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-gray-900">Per-Category TAT (Turnaround Time)</h2>
-          <p className="text-sm text-gray-500">
+          <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+            <Tag className="h-4 w-4 text-slate-400" />
+            Per-Category TAT (Turnaround Time)
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
             Configure stricter category-level TAT limits (in minutes/hours) alongside global SLA &amp; FRT thresholds.
           </p>
         </div>
         <Link
           to="/categories"
-          className="inline-flex items-center justify-center px-4 py-2 rounded-lg text-sm font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 whitespace-nowrap"
+          className="btn-black whitespace-nowrap self-start sm:self-auto"
         >
-          Manage Category TATs &rarr;
+          Manage Category TATs
+          <ArrowRight className="h-3.5 w-3.5" />
         </Link>
       </div>
     </div>
