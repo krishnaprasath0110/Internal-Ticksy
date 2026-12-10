@@ -110,12 +110,14 @@ const ClosureSlaHealth = ({ programId = '', batchId = '' }) => {
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2 }}
-      className="surface-card flex flex-col h-full p-5 sm:p-6"
+      className="surface-card-3d flex flex-col h-full p-5 sm:p-6"
     >
       <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
         <div>
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+            <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-sky-100 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 shadow-subtle">
+              <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2} />
+            </span>
             <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
               SLA Health ({highMax}h Limit)
             </h2>
@@ -152,9 +154,9 @@ const ClosureSlaHealth = ({ programId = '', batchId = '' }) => {
               type="button"
               disabled={count <= 0}
               onClick={() => handleBucketClick('resolution_72h', b.key, count)}
-              className={`text-left rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-gradient-to-br from-slate-50/70 to-white dark:from-zinc-950/60 dark:to-zinc-900 p-4 sm:p-5 shadow-subtle transition-all ${
+              className={`text-left rounded-2xl border border-slate-200/90 border-b-[3px] border-b-slate-300/80 dark:border-zinc-800 dark:border-b-zinc-950 bg-gradient-to-br from-slate-50/70 to-white dark:from-zinc-950/60 dark:to-zinc-900 p-4 sm:p-5 shadow-subtle transition-all duration-150 ${
                 count > 0
-                  ? 'hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-card active:scale-[0.99] cursor-pointer'
+                  ? 'hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-card active:translate-y-0 cursor-pointer'
                   : 'opacity-75 cursor-default'
               }`}
             >

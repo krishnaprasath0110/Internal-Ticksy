@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { formatDistanceToNow } from 'date-fns';
+import { AnimatePresence, m } from 'framer-motion';
 import { toast } from 'react-toastify';
 import {
   Bold,
@@ -18,6 +19,7 @@ import {
   Lock,
   Copy,
   CornerDownRight,
+  Mail,
 } from 'lucide-react';
 import api from '../../services/api';
 import Avatar from '../common/Avatar';
@@ -472,17 +474,95 @@ const ThreadComposer = ({
   );
 };
 
+const GRAPH_EASE = [0.16, 1, 0.3, 1];
+
+const ChannelBadge = ({ channelMeta }) => {
+  if (!channelMeta || channelMeta.channel !== 'email_inbound') {
+    return null;
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-sky-200/80 dark:border-sky-800/70 bg-sky-50/90 dark:bg-sky-950/50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+      <Mail className="h-2.5 w-2.5 shrink-0" />
+      <span>{channelMeta.label}</span>
+    </span>
+  );
+};
+
+const ThreadBranchConnector = ({
+  compact = false,
+  isLastBranch = false,
+  highlighted = false,
+  channel = 'ticksy_to_email',
+  delay = 0,
+}) => {
+  const width = compact ? 28 : 40;
+  const pathD = compact
+    ? 'M 15.5 0 V 18 Q 15.5 28 24.5 28 H 28'
+    : 'M 15.5 0 V 18 Q 15.5 30 27.5 30 H 40';
+
+  const activeStrokeClass =
+    channel === 'email_inbound'
+      ? 'text-sky-400 dark:text-sky-500'
+      : 'text-[#EA580C] dark:text-orange-400';
+
+  const activeTrunkClass =
+    channel === 'email_inbound'
+      ? 'bg-sky-300 dark:bg-sky-700'
+      : 'bg-orange-300 dark:bg-orange-700';
+
+  return (
+    <>
+      {!isLastBranch && (
+        <m.span
+          aria-hidden="true"
+          initial={{ scaleY: 0, opacity: 0 }}
+          animate={{ scaleY: 1, opacity: 1 }}
+          transition={{ duration: 0.25, delay, ease: GRAPH_EASE }}
+          style={{ transformOrigin: 'top' }}
+          className={`pointer-events-none absolute left-[15px] top-0 bottom-0 w-px transition-colors duration-200 ${
+            highlighted ? activeTrunkClass : 'bg-slate-200 dark:bg-zinc-700'
+          }`}
+        />
+      )}
+      <svg
+        width={width}
+        height="34"
+        viewBox={`0 0 ${width} 34`}
+        fill="none"
+        aria-hidden="true"
+        className={`pointer-events-none absolute left-0 top-0 transition-colors duration-200 ${
+          highlighted ? activeStrokeClass : 'text-slate-200 dark:text-zinc-700'
+        }`}
+      >
+        <m.path
+          d={pathD}
+          stroke="currentColor"
+          strokeWidth={highlighted ? '1.6' : '1.25'}
+          strokeLinecap="round"
+          initial={{ pathLength: 0, opacity: 0 }}
+          animate={{ pathLength: 1, opacity: 1 }}
+          transition={{ duration: 0.3, delay, ease: GRAPH_EASE }}
+        />
+      </svg>
+    </>
+  );
+};
+
 const ThreadNode = ({
   node,
   depth = 0,
+  index = 0,
   canReply,
   replyingToId,
   onStartReply,
   onCancelReply,
   onSubmitNestedReply,
   mentionCandidates,
+  newArrivalIds,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const menuRef = useRef(null);
 
   useEffect(() => {
@@ -503,11 +583,20 @@ const ThreadNode = ({
   const isStaff = Boolean(node.user?.role?.name && STAFF_ROLES.has(node.user.role.name));
   const isReplyingHere = replyingToId === node.id;
   const children = node.children || [];
-  const hasBranches = children.length > 0 || isReplyingHere;
+  const showChildren = !collapsed && children.length > 0;
+  const hasBranches = showChildren || isReplyingHere;
+  const channelMeta = node.channelMeta;
+  const isNewArrival = Boolean(newArrivalIds?.has(node.id));
+  const entranceDelay = Math.min(index * 0.045 + depth * 0.035, 0.28);
 
   if (node.is_system) {
     return (
-      <div className="flex items-center gap-2.5 py-2 text-xs text-slate-500 dark:text-zinc-400">
+      <m.div
+        initial={{ opacity: 0, x: -6 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ duration: 0.2, delay: entranceDelay, ease: GRAPH_EASE }}
+        className="flex items-center gap-2.5 py-1.5 text-xs text-slate-500 dark:text-zinc-400"
+      >
         <span className="ml-3 h-2 w-2 rounded-full bg-slate-300 dark:bg-zinc-600 shrink-0" />
         <span className="flex-1 leading-relaxed">{node.cleanMessage || node.message}</span>
         {relTime && (
@@ -518,7 +607,7 @@ const ThreadNode = ({
             {relTime}
           </span>
         )}
-      </div>
+      </m.div>
     );
   }
 
@@ -532,14 +621,47 @@ const ThreadNode = ({
     }
   };
 
+  const handleReplyClick = () => {
+    if (isReplyingHere) {
+      onCancelReply();
+    } else {
+      if (collapsed) setCollapsed(false);
+      onStartReply(node);
+    }
+  };
+
+  const arrivalRingClass = isNewArrival
+    ? channelMeta?.channel === 'email_inbound'
+      ? 'ring-2 ring-sky-400/50 bg-sky-50/40 dark:bg-sky-950/20 rounded-xl p-2 -m-2'
+      : 'ring-2 ring-orange-400/50 bg-orange-50/40 dark:bg-orange-950/20 rounded-xl p-2 -m-2'
+    : 'transition-all duration-500';
+
   return (
-    <div id={`thread-${node.id}`} className="relative">
-      {/* Parent row + trunk line spanning from under avatar down to branches */}
-      <div className="relative flex items-start gap-3">
+    <m.div
+      id={`thread-${node.id}`}
+      initial={{ opacity: 0, y: 10, scale: 0.985 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: 0.26, delay: entranceDelay, ease: GRAPH_EASE }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="relative"
+    >
+      {/* Parent row + animated trunk line spanning from under avatar down to branches */}
+      <div className={`relative flex items-start gap-3 ${arrivalRingClass}`}>
         {hasBranches && (
-          <span
+          <m.span
             aria-hidden="true"
-            className="pointer-events-none absolute left-[15px] top-9 bottom-0 w-px bg-slate-200 dark:bg-zinc-700"
+            initial={{ scaleY: 0, opacity: 0 }}
+            animate={{ scaleY: 1, opacity: 1 }}
+            transition={{ duration: 0.28, delay: entranceDelay + 0.05, ease: GRAPH_EASE }}
+            style={{ transformOrigin: 'top' }}
+            className={`pointer-events-none absolute left-[15px] top-9 bottom-0 w-px transition-colors duration-200 ${
+              hovered || isReplyingHere
+                ? channelMeta?.channel === 'email_inbound'
+                  ? 'bg-sky-300 dark:bg-sky-700'
+                  : 'bg-orange-300 dark:bg-orange-700'
+                : 'bg-slate-200 dark:bg-zinc-700'
+            }`}
           />
         )}
 
@@ -562,6 +684,7 @@ const ThreadNode = ({
                 title="Support Team"
               />
             )}
+            <ChannelBadge channelMeta={channelMeta} />
             {relTime && (
               <span
                 title={exactTime}
@@ -576,13 +699,11 @@ const ThreadNode = ({
           <AttachmentList attachments={node.attachments} />
 
           {/* Action Row */}
-          <div className="mt-2 flex items-center gap-4 text-xs text-slate-500 dark:text-zinc-400">
+          <div className="mt-2 flex items-center gap-3.5 text-xs text-slate-500 dark:text-zinc-400 flex-wrap">
             {canReply && (
               <button
                 type="button"
-                onClick={() =>
-                  isReplyingHere ? onCancelReply() : onStartReply(node)
-                }
+                onClick={handleReplyClick}
                 className={`inline-flex items-center gap-1.5 font-medium transition-colors ${
                   isReplyingHere
                     ? 'text-[#EA580C]'
@@ -591,6 +712,25 @@ const ThreadNode = ({
               >
                 <MessageSquare className="h-3.5 w-3.5" />
                 <span>Reply</span>
+              </button>
+            )}
+
+            {children.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCollapsed((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+              >
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform duration-200 ${
+                    collapsed ? '-rotate-90' : 'rotate-0'
+                  }`}
+                />
+                <span>
+                  {collapsed
+                    ? `Show ${children.length} ${children.length === 1 ? 'reply' : 'replies'}`
+                    : `Hide ${children.length} ${children.length === 1 ? 'reply' : 'replies'}`}
+                </span>
               </button>
             )}
 
@@ -621,68 +761,80 @@ const ThreadNode = ({
         </div>
       </div>
 
-      {/* Nested Replies + Inline Reply Composer with Curved L-Connectors */}
-      {hasBranches && (
-        <div>
-          {children.map((child, idx) => {
-            const isLastBranch = idx === children.length - 1 && !isReplyingHere;
-            return (
-              <div
-                key={child.id}
+      {/* Nested Replies + Inline Reply Composer with Animated Curved L-Connectors */}
+      <AnimatePresence initial={false}>
+        {hasBranches && (
+          <m.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.22, ease: GRAPH_EASE }}
+            style={{ overflow: 'hidden' }}
+          >
+            {showChildren &&
+              children.map((child, idx) => {
+                const isLastBranch = idx === children.length - 1 && !isReplyingHere;
+                return (
+                  <div
+                    key={child.id}
+                    className={`relative pt-4 ${depth < 2 ? 'pl-10' : 'pl-6'}`}
+                  >
+                    <ThreadBranchConnector
+                      compact={depth >= 2}
+                      isLastBranch={isLastBranch}
+                      highlighted={hovered}
+                      channel={child.channelMeta?.channel}
+                      delay={Math.min(entranceDelay + 0.05 + idx * 0.04, 0.32)}
+                    />
+                    <ThreadNode
+                      node={child}
+                      depth={depth + 1}
+                      index={idx}
+                      canReply={canReply}
+                      replyingToId={replyingToId}
+                      onStartReply={onStartReply}
+                      onCancelReply={onCancelReply}
+                      onSubmitNestedReply={onSubmitNestedReply}
+                      mentionCandidates={mentionCandidates}
+                      newArrivalIds={newArrivalIds}
+                    />
+                  </div>
+                );
+              })}
+
+            {isReplyingHere && (
+              <m.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.2, ease: GRAPH_EASE }}
                 className={`relative pt-4 ${depth < 2 ? 'pl-10' : 'pl-6'}`}
               >
-                {!isLastBranch && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-[15px] top-0 bottom-0 w-px bg-slate-200 dark:bg-zinc-700"
-                  />
-                )}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-[15px] top-0 h-[32px] ${
-                    depth < 2 ? 'w-6' : 'w-3'
-                  } rounded-bl-xl border-l border-b border-slate-200 dark:border-zinc-700`}
+                <ThreadBranchConnector
+                  compact={depth >= 2}
+                  isLastBranch
+                  highlighted
+                  channel="ticksy_to_email"
                 />
-                <ThreadNode
-                  node={child}
-                  depth={depth + 1}
-                  canReply={canReply}
-                  replyingToId={replyingToId}
-                  onStartReply={onStartReply}
-                  onCancelReply={onCancelReply}
-                  onSubmitNestedReply={onSubmitNestedReply}
+                <ThreadComposer
+                  compact
+                  autoFocus
+                  placeholder={`Reply to ${author}...`}
+                  submitLabel="Reply"
+                  submittingLabel="Replying..."
+                  replyingToAuthor={author}
                   mentionCandidates={mentionCandidates}
+                  onCancel={onCancelReply}
+                  onSubmit={({ message, files }) =>
+                    onSubmitNestedReply({ message, files, parentThread: node })
+                  }
                 />
-              </div>
-            );
-          })}
-
-          {isReplyingHere && (
-            <div className={`relative pt-4 ${depth < 2 ? 'pl-10' : 'pl-6'}`}>
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute left-[15px] top-0 h-[30px] ${
-                  depth < 2 ? 'w-6' : 'w-3'
-                } rounded-bl-xl border-l border-b border-slate-200 dark:border-zinc-700`}
-              />
-              <ThreadComposer
-                compact
-                autoFocus
-                placeholder={`Reply to ${author}...`}
-                submitLabel="Reply"
-                submittingLabel="Replying..."
-                replyingToAuthor={author}
-                mentionCandidates={mentionCandidates}
-                onCancel={onCancelReply}
-                onSubmit={({ message, files }) =>
-                  onSubmitNestedReply({ message, files, parentThread: node })
-                }
-              />
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+              </m.div>
+            )}
+          </m.div>
+        )}
+      </AnimatePresence>
+    </m.div>
   );
 };
 
@@ -697,7 +849,10 @@ const TicketThreadSection = ({
   const [sortOrder, setSortOrder] = useState('desc');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null);
+  const [newArrivalIds, setNewArrivalIds] = useState(() => new Set());
   const sortMenuRef = useRef(null);
+  const seenThreadIdsRef = useRef(new Set());
+  const initializedRef = useRef(false);
 
   useEffect(() => {
     if (!sortMenuOpen) return undefined;
@@ -710,14 +865,45 @@ const TicketThreadSection = ({
     return () => document.removeEventListener('mousedown', close);
   }, [sortMenuOpen]);
 
+  useEffect(() => {
+    const currentIds = (threads || []).map((t) => t.id).filter((id) => id != null);
+    if (!initializedRef.current) {
+      currentIds.forEach((id) => seenThreadIdsRef.current.add(id));
+      initializedRef.current = true;
+      return undefined;
+    }
+
+    const freshIds = currentIds.filter((id) => !seenThreadIdsRef.current.has(id));
+    if (freshIds.length === 0) return undefined;
+
+    freshIds.forEach((id) => seenThreadIdsRef.current.add(id));
+    setNewArrivalIds((prev) => {
+      const next = new Set(prev);
+      freshIds.forEach((id) => next.add(id));
+      return next;
+    });
+
+    const timer = setTimeout(() => {
+      setNewArrivalIds((prev) => {
+        const next = new Set(prev);
+        freshIds.forEach((id) => next.delete(id));
+        return next;
+      });
+    }, 2600);
+
+    return () => clearTimeout(timer);
+  }, [threads]);
+
   const commentCount = useMemo(
     () => (threads || []).filter((t) => !t.is_system).length,
     [threads]
   );
 
+  const isEmailOriginatedTicket = Boolean(ticket?.sender_email || ticket?.email_message_id);
+
   const threadTree = useMemo(
-    () => buildThreadTree(threads, sortOrder),
-    [threads, sortOrder]
+    () => buildThreadTree(threads, sortOrder, { ticket }),
+    [threads, sortOrder, ticket]
   );
 
   const mentionCandidates = useMemo(() => {
@@ -744,6 +930,10 @@ const TicketThreadSection = ({
     }
     return ok;
   };
+
+  const originAuthor =
+    ticket?.sender_name || ticket?.created_by?.name || ticket?.sender_email || 'Requester';
+  const originTime = formatRelativeTime(ticket?.email_received_at || ticket?.created_at);
 
   return (
     <div className="surface-card p-5 sm:p-6">
@@ -825,24 +1015,89 @@ const TicketThreadSection = ({
         </div>
       </div>
 
-      {/* Threaded Comments List */}
+      {/* Threaded Comments Graph */}
       {threadTree.length === 0 ? (
         <div className="py-6 text-center text-xs text-slate-400 dark:text-zinc-500">
           No comments yet. Start the thread above.
         </div>
+      ) : isEmailOriginatedTicket ? (
+        <div className="relative">
+          {/* Origin Email Root Node */}
+          <m.div
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: GRAPH_EASE }}
+            className="relative flex items-center gap-3 pb-1"
+          >
+            <m.span
+              aria-hidden="true"
+              initial={{ scaleY: 0, opacity: 0 }}
+              animate={{ scaleY: 1, opacity: 1 }}
+              transition={{ duration: 0.28, delay: 0.05, ease: GRAPH_EASE }}
+              style={{ transformOrigin: 'top' }}
+              className="pointer-events-none absolute left-[15px] top-8 bottom-0 w-px bg-sky-200 dark:bg-sky-800/70"
+            />
+            <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-50 dark:bg-sky-950/80 border border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-400">
+              <Mail className="h-3.5 w-3.5" />
+            </span>
+            <div className="min-w-0 flex-1 flex items-center gap-2 flex-wrap text-xs">
+              <span className="font-semibold text-slate-800 dark:text-zinc-100 truncate">
+                {originAuthor}
+              </span>
+              <span className="inline-flex items-center rounded-full bg-sky-50 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                Raised via Email
+              </span>
+              {originTime && (
+                <span className="text-[11px] text-slate-400 dark:text-zinc-500 tabular-nums">
+                  {originTime}
+                </span>
+              )}
+            </div>
+          </m.div>
+
+          {/* Root Reply Branches connected to Origin Email */}
+          <div>
+            {threadTree.map((node, idx) => {
+              const isLastBranch = idx === threadTree.length - 1;
+              return (
+                <div key={node.id} className="relative pt-4 pl-10">
+                  <ThreadBranchConnector
+                    isLastBranch={isLastBranch}
+                    channel={node.channelMeta?.channel}
+                    delay={Math.min(idx * 0.05, 0.25)}
+                  />
+                  <ThreadNode
+                    node={node}
+                    depth={1}
+                    index={idx}
+                    canReply={canReply}
+                    replyingToId={replyingTo?.id ?? null}
+                    onStartReply={(target) => setReplyingTo(target)}
+                    onCancelReply={() => setReplyingTo(null)}
+                    onSubmitNestedReply={handleNestedReplySubmit}
+                    mentionCandidates={mentionCandidates}
+                    newArrivalIds={newArrivalIds}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
         <div className="space-y-5">
-          {threadTree.map((node) => (
+          {threadTree.map((node, idx) => (
             <ThreadNode
               key={node.id}
               node={node}
               depth={0}
+              index={idx}
               canReply={canReply}
               replyingToId={replyingTo?.id ?? null}
               onStartReply={(target) => setReplyingTo(target)}
               onCancelReply={() => setReplyingTo(null)}
               onSubmitNestedReply={handleNestedReplySubmit}
               mentionCandidates={mentionCandidates}
+              newArrivalIds={newArrivalIds}
             />
           ))}
         </div>

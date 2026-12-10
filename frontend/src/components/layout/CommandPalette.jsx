@@ -167,7 +167,7 @@ const CommandPalette = ({ isOpen, onClose }) => {
                         key={t.id}
                         type="button"
                         onClick={() => handleGo(`/tickets/${t.id}`)}
-                        className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-zinc-800 active:scale-[0.99] transition-all duration-150"
+                        className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm hover:bg-slate-100 dark:hover:bg-zinc-800 active:scale-[0.99] transition-all duration-150"
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <TicketIcon className="h-4 w-4 text-gray-400 shrink-0" />
@@ -199,7 +199,7 @@ const CommandPalette = ({ isOpen, onClose }) => {
                             key={item.path}
                             type="button"
                             onClick={() => handleGo(item.path)}
-                            className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 active:scale-[0.99] transition-all duration-150"
+                            className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 active:scale-[0.99] transition-all duration-150"
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <Icon className="h-4 w-4 text-gray-400 shrink-0" strokeWidth={1.75} />
