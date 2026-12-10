@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { userService } from '../../services/user';
 import { getDepartments } from '../../services/department';
 import { getTeams } from '../../services/team';
@@ -6,7 +7,16 @@ import { useAuth } from '../../context/AuthContext';
 import { isAdmin, formatRoleLabel } from '../../utils/roles';
 import { toast } from 'react-toastify';
 import AgentForm from '../../components/users/AgentForm';
-import { PencilIcon, TrashIcon, SwitchHorizontalIcon } from '@heroicons/react/outline';
+import {
+  Pencil,
+  Trash2,
+  ArrowLeftRight,
+  Plus,
+  ChevronDown,
+  UserCog,
+  UserPlus,
+  UserMinus,
+} from 'lucide-react';
 
 const AgentsPage = () => {
   const { user: currentUser } = useAuth();
@@ -49,9 +59,56 @@ const AgentsPage = () => {
   const [transferReason, setTransferReason] = useState('');
   const [transferring, setTransferring] = useState(false);
 
+  // Row Actions Dropdown state
+  const [openActionMenu, setOpenActionMenu] = useState(null);
+  const actionMenuRef = useRef(null);
+  const actionTriggerRef = useRef(null);
+
   useEffect(() => {
     fetchAll();
   }, []);
+
+  useEffect(() => {
+    if (!openActionMenu) return undefined;
+
+    const handleMouseDown = (e) => {
+      if (actionMenuRef.current && actionMenuRef.current.contains(e.target)) return;
+      if (actionTriggerRef.current && actionTriggerRef.current.contains(e.target)) return;
+      setOpenActionMenu(null);
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setOpenActionMenu(null);
+    };
+    const handleClose = () => setOpenActionMenu(null);
+
+    document.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleClose);
+    window.addEventListener('scroll', handleClose, true);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleClose);
+      window.removeEventListener('scroll', handleClose, true);
+    };
+  }, [openActionMenu]);
+
+  const toggleActionMenu = (e, agent) => {
+    if (openActionMenu?.agent?.id === agent.id) {
+      setOpenActionMenu(null);
+      return;
+    }
+    actionTriggerRef.current = e.currentTarget;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const openUpward = window.innerHeight - rect.bottom < 210 && rect.top > 210;
+    setOpenActionMenu({
+      agent,
+      top: rect.bottom + 6,
+      bottom: window.innerHeight - rect.top + 6,
+      right: Math.max(8, window.innerWidth - rect.right),
+      openUpward,
+    });
+  };
 
   const fetchAll = async () => {
     try {
@@ -324,8 +381,8 @@ const AgentsPage = () => {
 
   if (loading) {
     return (
-      <div className="flex justify-center items-center h-screen">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+      <div className="flex justify-center items-center h-64">
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-zinc-700 dark:border-t-white" />
       </div>
     );
   }
@@ -333,7 +390,7 @@ const AgentsPage = () => {
   const targetDeptTeams = teams.filter((t) => String(t.department_id) === String(transferDeptId));
 
   return (
-    <div className="min-h-screen py-2 sm:py-4 px-0 sm:px-4 lg:px-8">
+    <div className="px-4 py-5 sm:px-7 sm:py-6">
       <div className="max-w-7xl mx-auto">
         {showAgentForm && (
           <div className="relative z-50">
@@ -362,17 +419,17 @@ const AgentsPage = () => {
               ((pickedName === 'watcher' || leavingMgr) && roleImpact.is_last_department_manager));
 
           return (
-            <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-50 p-4">
-              <div className="bg-white rounded-lg shadow-xl max-w-lg w-full p-6">
-                <h3 className="text-lg font-bold text-gray-900 mb-1">
+            <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+              <div className="surface-card shadow-popover max-w-lg w-full p-6">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-1">
                   Change Role: {roleTarget.name}
                 </h3>
-                <p className="text-xs text-gray-500 mb-4">
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mb-4">
                   Current role: <strong>{formatRoleLabel(roleTarget.role?.name)}</strong>
                 </p>
                 <form onSubmit={confirmChangeRole} className="space-y-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">New Role</label>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">New Role</label>
                     <select
                       value={newRoleId}
                       onChange={(e) => {
@@ -383,7 +440,7 @@ const AgentsPage = () => {
                         }
                       }}
                       required
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                      className="input-field"
                     >
                       <option value="">Select Role</option>
                       {roles.map((r) => (
@@ -397,7 +454,7 @@ const AgentsPage = () => {
                   {pickedName !== 'watcher' && (
                     <>
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                        <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                           Department {pickedName === 'department-manager' ? '*' : '(Optional)'}
                         </label>
                         <select
@@ -406,7 +463,7 @@ const AgentsPage = () => {
                             setNewRoleDeptId(e.target.value);
                             setNewRoleTeamId('');
                           }}
-                          className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                          className="input-field"
                         >
                           <option value="">None (Global / Initial Triage)</option>
                           {departments.map((d) => (
@@ -417,11 +474,11 @@ const AgentsPage = () => {
 
                       {roleTeams.length > 0 && (
                         <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">Course / Program (Optional)</label>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Course / Program (Optional)</label>
                           <select
                             value={newRoleTeamId}
                             onChange={(e) => setNewRoleTeamId(e.target.value)}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                            className="input-field"
                           >
                             <option value="">All Courses / Department-wide</option>
                             {roleTeams.map((t) => (
@@ -432,12 +489,12 @@ const AgentsPage = () => {
                       )}
 
                       {!['watcher', 'general-manager'].includes(pickedName) && (
-                        <label className="inline-flex items-center text-sm text-gray-700">
+                        <label className="inline-flex items-center text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={newRoleInitial}
                             onChange={(e) => setNewRoleInitial(e.target.checked)}
-                            className="mr-2"
+                            className="mr-2 h-4 w-4 accent-[#111827] rounded"
                           />
                           Member of Initial Support Group (Stage 1 Triage)
                         </label>
@@ -446,8 +503,8 @@ const AgentsPage = () => {
                   )}
 
                   {requiresReassign && (
-                    <div className="bg-amber-50 border border-amber-200 p-3 rounded-md text-sm space-y-2">
-                      <p className="font-semibold text-amber-900">
+                    <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-4 rounded-xl text-xs space-y-2.5">
+                      <p className="font-semibold text-amber-900 dark:text-amber-200">
                         {roleImpact.active_ticket_count} active ticket(s)
                         {roleImpact.is_last_department_manager ? ' / sole Department Manager ownership' : ''} must be reassigned first:
                       </p>
@@ -455,7 +512,7 @@ const AgentsPage = () => {
                         value={roleReassignId}
                         onChange={(e) => setRoleReassignId(e.target.value)}
                         required
-                        className="w-full px-3 py-2 border border-amber-300 rounded-md text-sm bg-white"
+                        className="input-field"
                       >
                         <option value="">-- Select Replacement User --</option>
                         {(roleImpact.eligible_replacements || []).map((c) => (
@@ -469,23 +526,23 @@ const AgentsPage = () => {
                         value={roleReason}
                         onChange={(e) => setRoleReason(e.target.value)}
                         placeholder="Optional note for ticket history..."
-                        className="w-full px-3 py-1.5 border border-amber-200 rounded text-sm bg-white"
+                        className="input-field"
                       />
                     </div>
                   )}
 
-                  <div className="flex justify-end gap-3 pt-2">
+                  <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-zinc-800">
                     <button
                       type="button"
                       onClick={() => setRoleTarget(null)}
-                      className="px-4 py-2 border border-gray-300 rounded-md text-sm"
+                      className="btn-secondary"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
                       disabled={savingRole}
-                      className="px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
+                      className="btn-black"
                     >
                       {savingRole ? 'Updating...' : 'Save Role'}
                     </button>
@@ -498,50 +555,50 @@ const AgentsPage = () => {
 
         {/* Safe Removal Wizard Modal */}
         {removeTarget && (
-          <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-lg shadow-xl max-w-lg w-full p-6">
-              <h3 className="text-lg font-bold text-gray-900 mb-2">
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+            <div className="surface-card shadow-popover max-w-lg w-full p-6">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-2">
                 Safe Removal: {removeTarget.name}
               </h3>
               {!removalImpact ? (
-                <p className="text-sm text-gray-500 py-4">Checking assigned tickets & department manager impact...</p>
+                <p className="text-xs text-slate-500 py-4">Checking assigned tickets & department manager impact...</p>
               ) : (
                 <form onSubmit={confirmSafeRemove} className="space-y-4">
-                  <div className="bg-gray-50 border border-gray-200 rounded-md p-3 text-sm space-y-1">
+                  <div className="bg-slate-50 dark:bg-zinc-950/50 border border-slate-200/80 dark:border-zinc-800 rounded-xl p-4 text-xs space-y-1.5">
                     <p>
                       <span className="font-semibold">Role:</span> {formatRoleLabel(removalImpact.role_name)}
                     </p>
                     <p>
                       <span className="font-semibold">Active Unresolved Tickets:</span>{' '}
-                      <span className={removalImpact.active_ticket_count > 0 ? 'text-amber-700 font-bold' : 'text-green-700'}>
+                      <span className={removalImpact.active_ticket_count > 0 ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
                         {removalImpact.active_ticket_count}
                       </span>
                     </p>
                     {removalImpact.is_last_department_manager && (
-                      <p className="text-red-700 font-semibold">
+                      <p className="text-rose-600 font-semibold">
                         Warning: Sole active Department Manager for {removalImpact.department_name}. Replacement manager required.
                       </p>
                     )}
                   </div>
 
                   {(removalImpact.requires_ticket_reassignment || removalImpact.requires_manager_replacement) && (
-                    <div className="space-y-3 border-t pt-3">
-                      <div className="flex gap-4 text-sm font-medium">
-                        <label className="inline-flex items-center">
+                    <div className="space-y-3 border-t border-slate-100 dark:border-zinc-800 pt-3">
+                      <div className="flex gap-4 text-xs font-medium">
+                        <label className="inline-flex items-center cursor-pointer">
                           <input
                             type="radio"
                             checked={removeMode === 'existing'}
                             onChange={() => setRemoveMode('existing')}
-                            className="mr-1.5"
+                            className="mr-1.5 accent-[#111827]"
                           />
                           Select Existing User
                         </label>
-                        <label className="inline-flex items-center">
+                        <label className="inline-flex items-center cursor-pointer">
                           <input
                             type="radio"
                             checked={removeMode === 'inline'}
                             onChange={() => setRemoveMode('inline')}
-                            className="mr-1.5"
+                            className="mr-1.5 accent-[#111827]"
                           />
                           Create Replacement Inline
                         </label>
@@ -549,14 +606,14 @@ const AgentsPage = () => {
 
                       {removeMode === 'existing' ? (
                         <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">
+                          <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                             Transfer Ownership &amp; Tickets To
                           </label>
                           <select
                             value={replacementUserId}
                             onChange={(e) => setReplacementUserId(e.target.value)}
                             required
-                            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                            className="input-field"
                           >
                             <option value="">-- Select Active Replacement --</option>
                             {(() => {
@@ -589,14 +646,14 @@ const AgentsPage = () => {
                           </select>
                         </div>
                       ) : (
-                        <div className="space-y-2 bg-indigo-50 p-3 rounded-md border border-indigo-100">
+                        <div className="space-y-2.5 bg-slate-50 dark:bg-zinc-950/40 p-4 rounded-xl border border-slate-200/80 dark:border-zinc-800">
                           <input
                             type="text"
                             placeholder="Replacement Full Name"
                             value={inlineRep.name}
                             onChange={(e) => setInlineRep({ ...inlineRep, name: e.target.value })}
                             required
-                            className="w-full px-3 py-1.5 border border-gray-300 rounded text-sm"
+                            className="input-field"
                           />
                           <input
                             type="email"
@@ -604,14 +661,14 @@ const AgentsPage = () => {
                             value={inlineRep.email}
                             onChange={(e) => setInlineRep({ ...inlineRep, email: e.target.value })}
                             required
-                            className="w-full px-3 py-1.5 border border-gray-300 rounded text-sm"
+                            className="input-field"
                           />
                           <input
                             type="password"
                             placeholder="Password (optional - auto-generated if blank)"
                             value={inlineRep.password}
                             onChange={(e) => setInlineRep({ ...inlineRep, password: e.target.value })}
-                            className="w-full px-3 py-1.5 border border-gray-300 rounded text-sm"
+                            className="input-field"
                           />
                         </div>
                       )}
@@ -619,21 +676,21 @@ const AgentsPage = () => {
                   )}
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Removal Note (Optional)</label>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Removal Note (Optional)</label>
                     <input
                       type="text"
                       value={removeReason}
                       onChange={(e) => setRemoveReason(e.target.value)}
                       placeholder="e.g. Left team / Role change"
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                      className="input-field"
                     />
                   </div>
 
-                  <div className="flex flex-wrap justify-end gap-3 pt-2">
+                  <div className="flex flex-wrap justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-zinc-800">
                     <button
                       type="button"
                       onClick={() => setRemoveTarget(null)}
-                      className="px-4 py-2 border border-gray-300 rounded-md text-sm"
+                      className="btn-secondary"
                     >
                       Cancel
                     </button>
@@ -642,15 +699,16 @@ const AgentsPage = () => {
                         type="button"
                         onClick={confirmPermanentDelete}
                         disabled={removing}
-                        className="px-4 py-2 bg-red-700 text-white rounded-md text-sm font-medium hover:bg-red-800 disabled:opacity-50"
+                        className="btn-danger"
                       >
-                        {removing ? 'Deleting...' : 'Delete Permanently (DB)'}
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {removing ? 'Deleting...' : 'Delete Permanently'}
                       </button>
                     )}
                     <button
                       type="submit"
                       disabled={removing}
-                      className="px-4 py-2 bg-amber-600 text-white rounded-md text-sm font-medium hover:bg-amber-700 disabled:opacity-50"
+                      className="btn-black"
                     >
                       {removing ? 'Processing...' : 'Confirm Safe Removal'}
                     </button>
@@ -663,14 +721,14 @@ const AgentsPage = () => {
 
         {/* Department & Program Transfer Modal */}
         {transferTarget && (
-          <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-lg shadow-xl max-w-lg w-full p-6">
-              <h3 className="text-lg font-bold text-gray-900 mb-2">
+          <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+            <div className="surface-card shadow-popover max-w-lg w-full p-6">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white mb-3">
                 Transfer User: {transferTarget.name}
               </h3>
               <form onSubmit={confirmTransfer} className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Target Department</label>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Target Department</label>
                   <select
                     value={transferDeptId}
                     onChange={(e) => {
@@ -681,7 +739,7 @@ const AgentsPage = () => {
                       refreshTransferPreview(transferTarget.id, nextDept, null);
                     }}
                     required
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                    className="input-field"
                   >
                     <option value="">Select Department</option>
                     {departments.map((d) => (
@@ -694,7 +752,7 @@ const AgentsPage = () => {
 
                 {targetDeptTeams.length > 0 && (
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                       Target Course / Program (Optional)
                     </label>
                     <select
@@ -705,7 +763,7 @@ const AgentsPage = () => {
                         setReassignUserId('');
                         refreshTransferPreview(transferTarget.id, transferDeptId, nextTeam || null);
                       }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                      className="input-field"
                     >
                       <option value="">Department-wide (No Specific Course)</option>
                       {targetDeptTeams.map((t) => (
@@ -718,10 +776,10 @@ const AgentsPage = () => {
                 )}
 
                 {transferPreview && (
-                  <div className={`p-3 rounded-md text-sm border ${
+                  <div className={`p-3.5 rounded-xl text-xs border ${
                     transferPreview.requires_reassignment
-                      ? 'bg-amber-50 border-amber-200 text-amber-900'
-                      : 'bg-green-50 border-green-200 text-green-800'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-900 dark:text-amber-200'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-900 dark:text-emerald-200'
                   }`}>
                     {transferPreview.requires_reassignment ? (
                       <>
@@ -733,7 +791,7 @@ const AgentsPage = () => {
                           value={reassignUserId}
                           onChange={(e) => setReassignUserId(e.target.value)}
                           required
-                          className="mt-2 w-full px-3 py-2 border border-amber-300 rounded-md text-sm bg-white text-gray-900"
+                          className="input-field mt-2"
                         >
                           <option value="">-- Select Agent to Inherit Active Tickets --</option>
                           {(transferPreview.eligible_assignees || []).map((a) => (
@@ -750,28 +808,28 @@ const AgentsPage = () => {
                 )}
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Transfer Reason (Optional)</label>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Transfer Reason (Optional)</label>
                   <input
                     type="text"
                     value={transferReason}
                     onChange={(e) => setTransferReason(e.target.value)}
                     placeholder="e.g. Moving from Data Science to VLSI program"
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
+                    className="input-field"
                   />
                 </div>
 
-                <div className="flex justify-end gap-3 pt-2">
+                <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-zinc-800">
                   <button
                     type="button"
                     onClick={() => setTransferTarget(null)}
-                    className="px-4 py-2 border border-gray-300 rounded-md text-sm"
+                    className="btn-secondary"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={transferring}
-                    className="px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
+                    className="btn-black"
                   >
                     {transferring ? 'Transferring...' : 'Confirm Transfer'}
                   </button>
@@ -781,143 +839,218 @@ const AgentsPage = () => {
           </div>
         )}
 
-        <div className="px-4 py-4 sm:py-6">
-          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-6 gap-4">
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
             <div>
-              <h1 className="text-2xl sm:text-3xl font-semibold text-gray-900">Users &amp; Organization Roster</h1>
-              <p className="text-sm text-gray-500 mt-1">
+              <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+                Users &amp; Organization Roster
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                 Manage Admins, General Managers, Department Managers, Watchers, Initial Triage Agents, and Department Agents.
               </p>
             </div>
             {adminUser && (
               <button
+                type="button"
                 onClick={() => {
                   setSelectedAgent(null);
                   setShowAgentForm(true);
                 }}
-                className="w-full sm:w-auto bg-indigo-600 text-white px-4 py-2 rounded-md hover:bg-indigo-700 transition-colors font-medium"
+                className="btn-black w-full sm:w-auto"
               >
-                + Add User / Agent
+                <Plus className="h-3.5 w-3.5" />
+                Add User / Agent
               </button>
             )}
           </div>
 
-          <div className="shadow overflow-x-auto border border-gray-200 sm:rounded-lg bg-white">
-            <table className="min-w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">User</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Role &amp; Triage Group</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Department / Course</th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                  {adminUser && (
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Admin Actions</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200 text-sm">
-                {agents.map((agent) => (
-                  <tr key={agent.id}>
-                    <td className="px-4 py-3 whitespace-nowrap font-medium text-gray-900">
-                      {agent.name}
-                      <div className="text-xs text-gray-400 font-normal">{agent.email}</div>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">
-                          {formatRoleLabel(agent.role?.name)}
-                        </span>
-                        {agent.is_initial_agent && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            Initial Triage
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {agent.department ? (
+          <div className="surface-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200/80 dark:divide-zinc-800">
+                <thead className="bg-slate-50/80 dark:bg-zinc-950/60">
+                  <tr>
+                    <th className="px-5 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">User</th>
+                    <th className="px-5 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Role &amp; Triage Group</th>
+                    <th className="px-5 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Department / Course</th>
+                    <th className="px-5 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Status</th>
+                    {adminUser && (
+                      <th className="px-5 py-3 text-right text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Admin Actions</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 bg-white dark:bg-zinc-900 text-xs">
+                  {agents.map((agent) => (
+                    <tr key={agent.id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                      <td className="px-5 py-3.5 whitespace-nowrap font-semibold text-slate-900 dark:text-zinc-100">
+                        {agent.name}
+                        <div className="text-[11px] text-slate-400 font-normal">{agent.email}</div>
+                      </td>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
-                            {agent.department.name}
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                            {formatRoleLabel(agent.role?.name)}
                           </span>
-                          {agent.team && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800">
-                              {agent.team.name}
+                          {agent.is_initial_agent && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900">
+                              Initial Triage
                             </span>
                           )}
                         </div>
-                      ) : (
-                        <span className="text-gray-400">Global / Unassigned</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                          agent.is_active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
-                        }`}
-                      >
-                        {agent.is_active ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                    {adminUser && (
-                      <td className="px-4 py-3 whitespace-nowrap space-x-2">
-                        <button
-                          onClick={() => handleEdit(agent)}
-                          className="text-indigo-600 hover:text-indigo-900 inline-flex items-center"
-                          title="Edit User Details"
-                        >
-                          <PencilIcon className="h-4 w-4" />
-                        </button>
-                        {agent.is_active && agent.id !== currentUser?.id && (
-                          <button
-                            onClick={() => openChangeRole(agent)}
-                            className="text-xs px-2 py-0.5 rounded border border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100"
-                            title="Change / Promote / Demote Role (including Watcher)"
-                          >
-                            Change Role
-                          </button>
-                        )}
-                        {agent.is_active && ['agent', 'department-manager'].includes(agent.role?.name) && (
-                          <>
-                            <button
-                              onClick={() => openTransferModal(agent)}
-                              className="text-blue-600 hover:text-blue-900 inline-flex items-center text-xs px-2 py-0.5 border border-blue-200 rounded bg-blue-50"
-                              title="Transfer Department / Course"
-                            >
-                              <SwitchHorizontalIcon className="h-3.5 w-3.5 mr-1" />
-                              Transfer
-                            </button>
-                            <button
-                              onClick={() => handleToggleInitialGroup(agent)}
-                              className={`text-xs px-2 py-0.5 rounded border ${
-                                agent.is_initial_agent
-                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                  : 'border-gray-200 bg-gray-50 text-gray-600'
-                              }`}
-                              title="Toggle Initial Support Group (Stage 1 Triage)"
-                            >
-                              {agent.is_initial_agent ? 'Remove Initial' : 'Add Initial'}
-                            </button>
-                          </>
-                        )}
-                        {agent.id !== currentUser?.id && agent.role?.name !== 'admin' && (
-                          <button
-                            onClick={() => openSafeRemove(agent)}
-                            className="text-red-600 hover:text-red-900 inline-flex items-center"
-                            title={agent.is_active ? 'Safe Remove / Delete' : 'Permanently Delete from DB'}
-                          >
-                            <TrashIcon className="h-4 w-4" />
-                          </button>
+                      </td>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        {agent.department ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                              {agent.department.name}
+                            </span>
+                            {agent.team && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
+                                {agent.team.name}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Global / Unassigned</span>
                         )}
                       </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                            agent.is_active
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                          }`}
+                        >
+                          {agent.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      {adminUser && (
+                        <td className="px-5 py-3.5 whitespace-nowrap text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => toggleActionMenu(e, agent)}
+                              aria-haspopup="menu"
+                              aria-expanded={openActionMenu?.agent?.id === agent.id}
+                              className="btn-secondary !px-2.5 !py-1.5 text-[11px]"
+                            >
+                              Actions
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-150 ${
+                                  openActionMenu?.agent?.id === agent.id ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                            {agent.id !== currentUser?.id && agent.role?.name !== 'admin' && (
+                              <button
+                                type="button"
+                                onClick={() => openSafeRemove(agent)}
+                                className="btn-danger !px-2.5 !py-1.5 text-[11px]"
+                                title={agent.is_active ? 'Safe Remove / Delete' : 'Permanently Delete from DB'}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                Delete
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>
+
+      {openActionMenu &&
+        createPortal(
+          <div
+            ref={actionMenuRef}
+            role="menu"
+            style={{
+              position: 'fixed',
+              right: `${openActionMenu.right}px`,
+              ...(openActionMenu.openUpward
+                ? { bottom: `${openActionMenu.bottom}px` }
+                : { top: `${openActionMenu.top}px` }),
+            }}
+            className="z-50 w-56 rounded-2xl border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-1.5 shadow-popover space-y-0.5"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = openActionMenu.agent;
+                setOpenActionMenu(null);
+                handleEdit(target);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <Pencil className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              Edit Details
+            </button>
+
+            {openActionMenu.agent.is_active && openActionMenu.agent.id !== currentUser?.id && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = openActionMenu.agent;
+                  setOpenActionMenu(null);
+                  openChangeRole(target);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+              >
+                <UserCog className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                Change Role
+              </button>
+            )}
+
+            {openActionMenu.agent.is_active &&
+              ['agent', 'department-manager'].includes(openActionMenu.agent.role?.name) && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = openActionMenu.agent;
+                      setOpenActionMenu(null);
+                      openTransferModal(target);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    Transfer Dept / Course
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = openActionMenu.agent;
+                      setOpenActionMenu(null);
+                      handleToggleInitialGroup(target);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    {openActionMenu.agent.is_initial_agent ? (
+                      <>
+                        <UserMinus className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                        Remove Initial Triage
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                        Add to Initial Triage
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

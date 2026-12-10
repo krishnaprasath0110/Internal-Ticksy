@@ -4,6 +4,7 @@ import { getTeams } from '../../services/team';
 import { useAuth } from '../../context/AuthContext';
 import { isAdmin } from '../../utils/roles';
 import { toast } from 'react-toastify';
+import { X } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 
 const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
@@ -108,65 +109,66 @@ const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full flex items-center justify-center z-50">
-      <div className={`relative p-6 rounded-lg shadow-xl max-w-md w-full mx-4 ${isDark ? 'bg-gray-800 text-white' : 'bg-white text-gray-900'}`}>
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="text-lg font-semibold">
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[2px] overflow-y-auto h-full w-full flex items-center justify-center z-50 p-4">
+      <div className="surface-card shadow-popover relative p-6 max-w-md w-full">
+        <div className="flex justify-between items-center pb-3 mb-4 border-b border-slate-100 dark:border-zinc-800">
+          <h3 className="text-base font-semibold text-slate-900 dark:text-white">
             {user ? 'Edit User / Agent' : 'Add User / Agent'}
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 text-xl font-bold"
+            aria-label="Close modal"
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
           >
-            &times;
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         {loading ? (
           <div className="flex justify-center py-8">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+            <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-zinc-700 dark:border-t-white" />
           </div>
         ) : (
           <form onSubmit={handleFormSubmit} className="space-y-4">
             {error && (
-              <div className="p-3 bg-red-100 text-red-700 rounded text-sm">{error}</div>
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 rounded-xl text-xs">{error}</div>
             )}
 
             <div>
-              <label className="block text-sm font-medium mb-1">Full Name</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Full Name</label>
               <input
                 type="text"
                 name="name"
                 value={formData.name}
                 onChange={handleChange}
                 required
-                className={`w-full px-3 py-2 border rounded-md ${isDark ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300'}`}
+                className="input-field"
                 placeholder="Rahul Sharma"
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium mb-1">Work Email</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Work Email</label>
               <input
                 type="email"
                 name="email"
                 value={formData.email}
                 onChange={handleChange}
                 required
-                className={`w-full px-3 py-2 border rounded-md ${isDark ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300'}`}
+                className="input-field"
                 placeholder="rahul@company.com"
               />
             </div>
 
             <div>
-              <label className="block text-sm font-medium mb-1">Role</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Role</label>
               <select
                 name="role_id"
                 value={formData.role_id}
                 onChange={handleChange}
                 required
-                className={`w-full px-3 py-2 border rounded-md ${isDark ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300'}`}
+                className="input-field"
               >
                 <option value="">Select Role</option>
                 {roles
@@ -181,12 +183,12 @@ const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
             </div>
 
             <div>
-              <label className="block text-sm font-medium mb-1">Department (Optional for Global / Triage roles)</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Department (Optional for Global / Triage roles)</label>
               <select
                 name="department_id"
                 value={formData.department_id}
                 onChange={handleChange}
-                className={`w-full px-3 py-2 border rounded-md ${isDark ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300'}`}
+                className="input-field"
               >
                 <option value="">None (Global / Initial Triage)</option>
                 {departments.map((dept) => (
@@ -199,12 +201,12 @@ const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
 
             {teams.some((t) => String(t.department_id) === String(formData.department_id)) && (
               <div>
-                <label className="block text-sm font-medium mb-1">Course / Program (Optional)</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">Course / Program (Optional)</label>
                 <select
                   name="team_id"
                   value={formData.team_id}
                   onChange={handleChange}
-                  className={`w-full px-3 py-2 border rounded-md ${isDark ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300'}`}
+                  className="input-field"
                 >
                   <option value="">All Courses / Programs (Department-wide)</option>
                   {teams
@@ -219,7 +221,7 @@ const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
             )}
 
             <div>
-              <label className="block text-sm font-medium mb-1">
+              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
                 {user ? 'New Password (leave blank to keep current)' : 'Password (leave blank to auto-generate)'}
               </label>
               <input
@@ -227,7 +229,7 @@ const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
                 name="password"
                 value={formData.password}
                 onChange={handleChange}
-                className={`w-full px-3 py-2 border rounded-md ${isDark ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300'}`}
+                className="input-field"
                 placeholder="••••••••"
               />
             </div>
@@ -243,9 +245,9 @@ const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
                     name="is_initial_agent"
                     checked={Boolean(formData.is_initial_agent)}
                     onChange={handleChange}
-                    className="h-4 w-4 text-emerald-600 border-gray-300 rounded"
+                    className="h-4 w-4 accent-[#111827] border-slate-300 rounded"
                   />
-                  <label htmlFor="is_initial_agent" className="ml-2 block text-sm">
+                  <label htmlFor="is_initial_agent" className="ml-2 block text-xs text-slate-700 dark:text-zinc-300">
                     Initial Support Group (Stage 1 Triage)
                   </label>
                 </div>
@@ -257,26 +259,26 @@ const AgentForm = ({ user, agents, setAgents, onSubmit, onClose }) => {
                   name="is_active"
                   checked={formData.is_active}
                   onChange={handleChange}
-                  className="h-4 w-4 text-indigo-600 border-gray-300 rounded"
+                  className="h-4 w-4 accent-[#111827] border-slate-300 rounded"
                 />
-                <label htmlFor="is_active" className="ml-2 block text-sm">
+                <label htmlFor="is_active" className="ml-2 block text-xs text-slate-700 dark:text-zinc-300">
                   Active Account
                 </label>
               </div>
             </div>
 
-            <div className="flex justify-end space-x-3 pt-4">
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-zinc-800">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 border border-gray-300 rounded-md text-sm font-medium hover:bg-gray-50"
+                className="btn-secondary"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
+                className="btn-black"
               >
                 {saving ? 'Saving...' : user ? 'Update User' : 'Create User'}
               </button>

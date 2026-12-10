@@ -1,299 +1,195 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Box,
-  Typography,
-  Card,
-  CardContent,
-  Grid,
-  LinearProgress,
-  Chip,
-  useTheme,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Avatar
-} from '@mui/material';
-import {
-  AccessTime,
-  CheckCircle,
-  HourglassEmpty,
-  TrendingUp,
-  TrendingDown
-} from '@mui/icons-material';
+import React, { useState, useEffect, useCallback } from 'react';
+import { m } from 'framer-motion';
+import { Timer, CheckCircle2, Clock } from 'lucide-react';
 import { ticketService } from '../../services/ticket';
+import Avatar from '../common/Avatar';
 
 const FRTMetrics = ({ programId = '', batchId = '' }) => {
-  const programBatchFilters = { programId, batchId };
-  const theme = useTheme();
-  const isDarkMode = theme.palette.mode === 'dark';
-  
   const [overallFRT, setOverallFRT] = useState(null);
   const [agentFRT, setAgentFRT] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const borderColor = isDarkMode ? 'rgba(255,255,255,0.1)' : '#e6e9f0';
-  const bgSecondary = isDarkMode ? 'rgba(255,255,255,0.02)' : '#f8f9fc';
-  const textPrimary = isDarkMode ? '#fff' : '#1a1e2e';
-  const textSecondary = isDarkMode ? 'rgba(255,255,255,0.7)' : '#4a5068';
-  const textMuted = isDarkMode ? 'rgba(255,255,255,0.5)' : '#8b92aa';
-
-  useEffect(() => {
-    fetchFRTMetrics();
-  }, [programId, batchId]);
-
-  const fetchFRTMetrics = async () => {
+  const fetchFRTMetrics = useCallback(async () => {
     try {
       setLoading(true);
       const [overall, agents] = await Promise.all([
-        ticketService.getOverallFRT(programBatchFilters),
-        ticketService.getAgentFRT(programBatchFilters)
+        ticketService.getOverallFRT({ programId, batchId }),
+        ticketService.getAgentFRT({ programId, batchId }),
       ]);
       setOverallFRT(overall);
-      
-      // Filter to show only active agents (those with tickets) and sort by average FRT descending
-      const activeAgents = agents
-        .filter(agent => agent.total_tickets > 0)
+      const activeAgents = (agents || [])
+        .filter((a) => a.total_tickets > 0)
         .sort((a, b) => b.average_frt_hours - a.average_frt_hours);
-      
       setAgentFRT(activeAgents);
-    } catch (error) {
-      console.error('Error fetching FRT metrics:', error);
+    } catch (err) {
+      console.error('Error fetching FRT metrics:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [programId, batchId]);
+
+  useEffect(() => {
+    fetchFRTMetrics();
+  }, [fetchFRTMetrics]);
 
   const formatHours = (hours) => {
-    if (hours < 1) {
-      return `${Math.round(hours * 60)}m`;
-    } else if (hours < 24) {
-      return `${hours.toFixed(1)}h`;
-    } else {
-      const days = Math.floor(hours / 24);
-      const remainingHours = Math.round(hours % 24);
-      return `${days}d ${remainingHours}h`;
-    }
+    if (!hours || hours <= 0) return '0m';
+    if (hours < 1) return `${Math.round(hours * 60)}m`;
+    if (hours < 24) return `${hours.toFixed(1)}h`;
+    const days = Math.floor(hours / 24);
+    const rem = Math.round(hours % 24);
+    return `${days}d ${rem}h`;
   };
 
-  const getInitials = (name) => {
-    if (!name) return '?';
-    const parts = name.split(' ');
-    if (parts.length >= 2) {
-      return (parts[0][0] + parts[1][0]).toUpperCase();
-    }
-    return name.substring(0, 2).toUpperCase();
-  };
-
-  const getPerformanceColor = (hours) => {
-    if (hours <= 2) return '#059669'; // Green - Excellent
-    if (hours <= 8) return '#0891b2'; // Teal - Good
-    if (hours <= 24) return '#d97706'; // Amber - Average
-    return '#dc2626'; // Red - Needs improvement
+  const getPerformanceBadge = (hours) => {
+    if (hours <= 2) return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
+    if (hours <= 8) return 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300';
+    if (hours <= 24) return 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300';
+    return 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300';
   };
 
   if (loading) {
     return (
-      <Card sx={{ borderRadius: '14px', boxShadow: '0 1px 3px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.04)', border: `1px solid ${borderColor}` }}>
-        <CardContent sx={{ p: 3 }}>
-          <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '200px' }}>
-            <LinearProgress sx={{ width: '200px' }} />
-          </Box>
-        </CardContent>
-      </Card>
+      <div className="rounded-2xl border border-gray-200/80 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 animate-pulse">
+        <div className="h-4 w-48 rounded bg-gray-200 dark:bg-gray-800 mb-4" />
+        <div className="h-32 rounded-xl bg-gray-100 dark:bg-gray-800/70" />
+      </div>
     );
   }
 
+  const respondedPct =
+    overallFRT && overallFRT.total_tickets > 0
+      ? Math.round((overallFRT.responded_tickets / overallFRT.total_tickets) * 100)
+      : 0;
+
   return (
-    <Card sx={{ borderRadius: '14px', boxShadow: '0 1px 3px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.04)', border: `1px solid ${borderColor}`, overflow: 'hidden', maxHeight: '600px' }}>
-      {/* Header */}
-      <Box sx={{ p: '16px 22px', borderBottom: `1px solid ${borderColor}`, bgcolor: bgSecondary }}>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Box>
-            <Typography 
-              variant="h6" 
-              sx={{ 
-                fontFamily: "'Bricolage Grotesque', sans-serif",
-                fontSize: '15px',
-                fontWeight: 700,
-                letterSpacing: '-0.2px',
-                color: textPrimary
-              }}
-            >
-              ⏱️ First Response Time (FRT) Analysis
-            </Typography>
-            <Typography 
-              variant="body2" 
-              sx={{ 
-                fontSize: '11.5px',
-                color: textMuted,
-                mt: '2px'
-              }}
-            >
-              Average time taken to respond to tickets
-            </Typography>
-          </Box>
-        </Box>
-      </Box>
+    <m.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className="surface-card overflow-hidden"
+    >
+      <div className="border-b border-gray-100 dark:border-gray-800 px-5 py-4 sm:px-6">
+        <div className="flex items-center gap-2">
+          <Timer className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
+            First Response Time (FRT) Analysis
+          </h2>
+        </div>
+        <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+          Average speed to first agent reply across the team
+        </p>
+      </div>
 
-      <CardContent sx={{ p: 0 }}>
-        <Grid container>
-          {/* Overall FRT Section */}
-          <Grid item xs={12} md={4} sx={{ borderRight: { md: `1px solid ${borderColor}` }, p: '20px' }}>
-            <Typography sx={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.4px', color: textMuted, mb: '12px' }}>
-              Overall Performance
-            </Typography>
-            
-            {overallFRT && (
-              <>
-                <Box sx={{ mb: 3 }}>
-                  <Box sx={{ display: 'flex', alignItems: 'baseline', gap: '8px', mb: '6px' }}>
-                    <Typography
-                      sx={{
-                        fontFamily: "'Bricolage Grotesque', sans-serif",
-                        fontSize: '36px',
-                        fontWeight: 800,
-                        letterSpacing: '-1.5px',
-                        color: getPerformanceColor(overallFRT.average_frt_hours)
-                      }}
-                    >
-                      {formatHours(overallFRT.average_frt_hours)}
-                    </Typography>
-                    <Typography sx={{ fontSize: '13px', color: textMuted, mb: '4px' }}>
-                      avg response time
-                    </Typography>
-                  </Box>
-                </Box>
+      <div className="grid grid-cols-1 lg:grid-cols-12">
+        {/* Overall Summary */}
+        <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-100 dark:border-zinc-800 bg-gradient-to-br from-slate-50/85 via-white to-sky-50/35 dark:from-zinc-900 dark:via-zinc-900 dark:to-sky-950/20 p-5 sm:p-6">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-3">
+            Overall Performance
+          </div>
 
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <CheckCircle sx={{ fontSize: 14, color: '#059669' }} />
-                      <Typography sx={{ fontSize: '12px', color: textSecondary }}>Responded</Typography>
-                    </Box>
-                    <Typography sx={{ fontSize: '13px', fontWeight: 700, color: textPrimary }}>
-                      {overallFRT.responded_tickets} / {overallFRT.total_tickets}
-                    </Typography>
-                  </Box>
+          {overallFRT && (
+            <>
+              <div className="flex items-baseline gap-2 mb-5">
+                <span className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white tabular-nums">
+                  {formatHours(overallFRT.average_frt_hours)}
+                </span>
+                <span className="text-xs text-slate-400">avg first reply</span>
+              </div>
 
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <HourglassEmpty sx={{ fontSize: 14, color: '#d97706' }} />
-                      <Typography sx={{ fontSize: '12px', color: textSecondary }}>Pending</Typography>
-                    </Box>
-                    <Typography sx={{ fontSize: '13px', fontWeight: 700, color: textPrimary }}>
-                      {overallFRT.pending_tickets}
-                    </Typography>
-                  </Box>
+              <div className="space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    Responded
+                  </span>
+                  <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                    {overallFRT.responded_tickets} / {overallFRT.total_tickets}
+                  </span>
+                </div>
 
-                  <Box sx={{ height: '3px', borderRadius: '3px', bgcolor: borderColor, mt: '4px' }}>
-                    <Box 
-                      sx={{ 
-                        height: '100%', 
-                        width: `${overallFRT.total_tickets > 0 ? (overallFRT.responded_tickets / overallFRT.total_tickets) * 100 : 0}%`, 
-                        bgcolor: '#059669', 
-                        borderRadius: '3px',
-                        transition: 'width 1s ease'
-                      }} 
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-gray-600 dark:text-gray-300">
+                    <Clock className="h-3.5 w-3.5 text-amber-500" />
+                    Pending reply
+                  </span>
+                  <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                    {overallFRT.pending_tickets}
+                  </span>
+                </div>
+
+                <div className="pt-1">
+                  <div className="h-1.5 w-full rounded-full bg-gray-100 dark:bg-gray-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                      style={{ width: `${respondedPct}%` }}
                     />
-                  </Box>
-                </Box>
-              </>
-            )}
-          </Grid>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
 
-          {/* Agent-wise FRT Table */}
-          <Grid item xs={12} md={8}>
-            <Box sx={{ p: '16px 20px', overflowY: 'auto', maxHeight: '400px' }}>
-              <Typography sx={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.4px', color: textMuted, mb: '12px' }}>
-                Agent Performance
-              </Typography>
+        {/* Agent FRT Table */}
+        <div className="lg:col-span-8 p-5 sm:p-6 flex flex-col">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 mb-3">
+            Agent Response Breakdown
+          </div>
 
-              <TableContainer>
-                <Table size="small">
-                  <TableHead>
-                    <TableRow>
-                      <TableCell sx={{ fontSize: '10.5px', fontWeight: 700, color: textMuted, textTransform: 'uppercase', letterSpacing: '0.3px', border: 'none', pb: '8px' }}>
-                        Agent
-                      </TableCell>
-                      <TableCell align="center" sx={{ fontSize: '10.5px', fontWeight: 700, color: textMuted, textTransform: 'uppercase', letterSpacing: '0.3px', border: 'none', pb: '8px' }}>
-                        Avg FRT
-                      </TableCell>
-                      <TableCell align="center" sx={{ fontSize: '10.5px', fontWeight: 700, color: textMuted, textTransform: 'uppercase', letterSpacing: '0.3px', border: 'none', pb: '8px' }}>
-                        Tickets Responded
-                      </TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {agentFRT.map((agent, index) => {
-                      return (
-                        <TableRow 
-                          key={agent.agent_id}
-                          sx={{ 
-                            '&:hover': { bgcolor: bgSecondary },
-                            borderBottom: index < agentFRT.length - 1 ? `1px solid ${borderColor}` : 'none'
-                          }}
+          {agentFRT.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center py-8 text-center text-xs text-gray-400">
+              No FRT records available yet
+            </div>
+          ) : (
+            <div className="flex-1 min-h-0 max-h-[380px] overflow-y-auto overflow-x-auto">
+              <table className="min-w-full border-collapse">
+                <thead className="sticky top-0 z-10 bg-white dark:!bg-zinc-900">
+                  <tr className="border-b border-gray-100 dark:border-gray-800">
+                    <th className="py-2 text-left text-[11px] font-medium text-gray-400">Agent</th>
+                    <th className="py-2 text-center text-[11px] font-medium text-gray-400">Avg FRT</th>
+                    <th className="py-2 text-right text-[11px] font-medium text-gray-400">Responded</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                  {agentFRT.map((agent) => (
+                    <tr key={agent.agent_id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                      <td className="py-2.5 pr-3">
+                        <div className="flex items-center gap-2.5">
+                          <Avatar name={agent.agent_name} email={agent.agent_email || ''} size="sm" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
+                              {agent.agent_name}
+                            </div>
+                            {agent.department_name && (
+                              <div className="text-[11px] text-gray-400 truncate">
+                                {agent.department_name}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${getPerformanceBadge(
+                            agent.average_frt_hours
+                          )}`}
                         >
-                          <TableCell sx={{ border: 'none', py: '10px' }}>
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                              <Avatar
-                                sx={{
-                                  width: 32,
-                                  height: 32,
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  bgcolor: `hsl(${(agent.agent_id * 137.5) % 360}, 70%, 60%)`
-                                }}
-                              >
-                                {getInitials(agent.agent_name)}
-                              </Avatar>
-                              <Box>
-                                <Typography sx={{ fontSize: '12.5px', fontWeight: 600, color: textPrimary, lineHeight: 1.3 }}>
-                                  {agent.agent_name}
-                                </Typography>
-                                <Typography sx={{ fontSize: '10px', color: textMuted }}>
-                                  {agent.agent_email}
-                                </Typography>
-                              </Box>
-                            </Box>
-                          </TableCell>
-                          <TableCell align="center" sx={{ border: 'none', py: '10px' }}>
-                            <Chip
-                              label={formatHours(agent.average_frt_hours)}
-                              sx={{
-                                bgcolor: `${getPerformanceColor(agent.average_frt_hours)}15`,
-                                color: getPerformanceColor(agent.average_frt_hours),
-                                fontWeight: 700,
-                                fontSize: '11px',
-                                height: '24px',
-                                fontFamily: "'Bricolage Grotesque', sans-serif"
-                              }}
-                            />
-                          </TableCell>
-                          <TableCell align="center" sx={{ border: 'none', py: '10px' }}>
-                            <Typography sx={{ fontSize: '12px', fontWeight: 600, color: textSecondary }}>
-                              {agent.responded_tickets} / {agent.total_tickets}
-                            </Typography>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-
-              {agentFRT.length === 0 && (
-                <Box sx={{ textAlign: 'center', py: 4, color: textMuted }}>
-                  <Typography sx={{ fontSize: '12px' }}>No agent data available</Typography>
-                </Box>
-              )}
-            </Box>
-          </Grid>
-        </Grid>
-      </CardContent>
-    </Card>
+                          {formatHours(agent.average_frt_hours)}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pl-3 text-right text-xs font-medium text-gray-700 dark:text-gray-300 tabular-nums">
+                        {agent.responded_tickets} / {agent.total_tickets}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </m.div>
   );
 };
 

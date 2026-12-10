@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { m } from 'framer-motion';
+import { Mail, ArrowLeft, AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
 import { authService } from '../../services/auth';
-import { useTheme } from '../../context/ThemeContext';
 
 const ForgotPasswordPage = () => {
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
-  const { isDark } = useTheme();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -32,83 +32,84 @@ const ForgotPasswordPage = () => {
   };
 
   return (
-    <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-gray-900' : 'bg-gray-50'}`}>
-      <div className={`max-w-md w-full p-6 space-y-8 ${isDark ? 'bg-gray-800' : 'bg-white'} rounded-lg shadow-md`}>
-        <div>
-          <h2 className={`mt-6 text-center text-3xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>
+    <div className="min-h-screen bg-gradient-to-br from-[#F4F6FA] via-[#EEF2FF]/45 to-[#F4F6FA] dark:from-[#090B10] dark:via-[#0F172A]/50 dark:to-[#090B10] flex flex-col justify-center px-4 py-12">
+      <m.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+        className="mx-auto w-full max-w-sm"
+      >
+        <div className="flex flex-col items-center mb-6">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 shadow-card mb-3">
+            <img src="/img/fut-favicon.png" alt="Int-Ticksy" className="h-6 w-6 object-contain" />
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
             Reset Password
-          </h2>
-          <p className={`mt-2 text-center text-sm ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-            Enter your email address and we'll send you a link to reset your password.
+          </h1>
+          <p className="mt-1 text-center text-xs text-slate-500 dark:text-zinc-400">
+            Enter your email address and we&apos;ll send you a reset link.
           </p>
         </div>
 
-        {!success ? (
-          <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
-            <div>
-              <label htmlFor="email" className={`block text-sm font-medium ${isDark ? 'text-gray-300' : 'text-gray-700'}`}>
-                Email address
-              </label>
-              <div className="mt-1">
-                <input
-                  id="email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className={`appearance-none block w-full px-3 py-2 border rounded-md shadow-sm placeholder-gray-400 
-                    focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm
-                    ${isDark ? 'bg-gray-700 border-gray-600 text-white' : 'border-gray-300 text-gray-900'}`}
-                  placeholder="Enter your email"
-                />
-              </div>
-            </div>
-
-            {error && (
-              <div className="rounded-md bg-red-50 p-4">
-                <div className="flex">
-                  <div className="ml-3">
-                    <h3 className="text-sm font-medium text-red-800">{error}</h3>
-                  </div>
+        <div className="surface-card p-6 sm:p-7 space-y-5">
+          {!success ? (
+            <form className="space-y-4" onSubmit={handleSubmit}>
+              <div>
+                <label htmlFor="email" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
+                  Email address
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    id="email"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="input-field !pl-9"
+                    placeholder="name@futurense.com"
+                  />
                 </div>
               </div>
-            )}
 
-            <div>
+              {error && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 dark:border-rose-900 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={loading}
-                className={`w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white 
-                  ${loading ? 'bg-blue-400' : 'bg-blue-600 hover:bg-blue-700'} 
-                  focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500`}
+                className="btn-black w-full !py-2"
               >
-                {loading ? 'Sending...' : 'Send Reset Link'}
+                <span>{loading ? 'Sending...' : 'Send Reset Link'}</span>
+                {!loading && <ArrowRight className="h-3.5 w-3.5" />}
               </button>
+            </form>
+          ) : (
+            <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/40 p-3.5 text-xs text-emerald-800 dark:text-emerald-300">
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                If the email exists in our system, you will receive a password reset link shortly.
+              </span>
             </div>
-          </form>
-        ) : (
-          <div className="rounded-md bg-green-50 p-4">
-            <div className="flex">
-              <div className="ml-3">
-                <h3 className="text-sm font-medium text-green-800">
-                  If the email exists in our system, you will receive a password reset link shortly.
-                </h3>
-              </div>
-            </div>
-          </div>
-        )}
+          )}
 
-        <div className="text-center">
-          <Link 
-            to="/login" 
-            className={`font-medium ${isDark ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-500'}`}
-          >
-            Back to login
-          </Link>
+          <div className="text-center pt-1">
+            <Link
+              to="/login"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white transition-colors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to login
+            </Link>
+          </div>
         </div>
-      </div>
+      </m.div>
     </div>
   );
 };

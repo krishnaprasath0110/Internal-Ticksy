@@ -1,41 +1,34 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { AlertCircle } from 'lucide-react';
 import NewTicketForm from '../../components/tickets/NewTicketForm';
 import { ticketService } from '../../services/ticket';
-import { useTheme } from '../../context/ThemeContext';
 
 const NewTicketPage = () => {
   const navigate = useNavigate();
   const [error, setError] = useState(null);
-  const { isDark } = useTheme();
 
   const handleSubmit = async (newTicket) => {
     try {
       await ticketService.createTicket(newTicket);
-      // After successful ticket creation, navigate back to tickets list
       navigate('/tickets');
     } catch (err) {
-      setError(err.message || 'Failed to create ticket');
+      setError(err?.detail || err?.message || 'Failed to create ticket');
     }
   };
 
   return (
-    <div className="min-h-screen py-2 sm:py-4 px-0 sm:px-4 lg:px-8">
-      <div className="max-w-4xl mx-auto">
-        <div className="shadow-sm sm:rounded-lg overflow-hidden">
-          <div className="p-4 sm:p-6">
-            {error && (
-              <div className={`mb-4 p-4 text-sm ${isDark ? 'text-red-300 bg-red-900' : 'text-red-700 bg-red-100'} rounded-lg`}>
-                {error}
-              </div>
-            )}
-            <NewTicketForm
-              onSubmit={handleSubmit}
-              onCancel={() => navigate('/tickets')}
-            />
-          </div>
+    <div className="px-4 py-4 sm:px-6 sm:py-6">
+      {error && (
+        <div className="mx-auto max-w-2xl mb-4 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 dark:border-rose-900 dark:bg-rose-950/40 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
         </div>
-      </div>
+      )}
+      <NewTicketForm
+        onSubmit={handleSubmit}
+        onCancel={() => navigate('/tickets')}
+      />
     </div>
   );
 };

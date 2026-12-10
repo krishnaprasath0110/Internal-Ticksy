@@ -5,7 +5,7 @@ import { userService } from '../../services/user';
 import CategoryForm from '../../components/categories/CategoryForm';
 import Modal from '../../components/common/Modal';
 import { toast } from 'react-toastify';
-import { SearchIcon } from '@heroicons/react/outline';
+import { Search, Plus, X, Pencil, Trash2, Tag } from 'lucide-react';
 
 const CategoriesPage = () => {
   const [categories, setCategories] = useState([]);
@@ -145,52 +145,60 @@ const CategoriesPage = () => {
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-indigo-500"></div>
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900 dark:border-zinc-700 dark:border-t-white" />
       </div>
     );
   }
 
   return (
-    <div className="container mx-auto px-4 py-8">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4">
+    <div className="px-4 py-5 sm:px-7 sm:py-6 space-y-5">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Categories</h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Categories
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
             {filteredCategories.length} {filteredCategories.length === 1 ? 'category' : 'categories'} found
           </p>
         </div>
         <button
+          type="button"
           onClick={handleCreate}
-          className="w-full sm:w-auto px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition-colors"
+          className="btn-black w-full sm:w-auto"
         >
+          <Plus className="h-3.5 w-3.5" />
           Add Category
         </button>
       </div>
 
       {/* Filters Section */}
-      <div className="bg-white px-4 py-2 rounded-lg shadow-sm border border-gray-200 mb-6">
-        <div className="flex items-center justify-between mb-4">
-          
+      <div className="surface-card bg-gradient-to-b from-slate-50/70 to-white dark:from-zinc-900/90 dark:to-zinc-900 p-5">
+        <div className="flex items-center justify-between mb-3">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200">
+            <Tag className="h-3.5 w-3.5 text-slate-400" />
+            Filter Categories
+          </span>
           {(searchQuery || selectedDepartment || selectedAgent) && (
             <button
+              type="button"
               onClick={() => {
                 setSearchQuery('');
                 setSelectedDepartment('');
                 setSelectedAgent('');
               }}
-              className="text-sm text-indigo-600 hover:text-indigo-800"
+              className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white transition-colors"
             >
               Clear all
             </button>
           )}
         </div>
-        
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           {/* Search Filter */}
           <div>
-            <div className="relative rounded-md shadow-sm">
+            <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                <SearchIcon className="h-4 w-4 text-gray-400" />
+                <Search className="h-3.5 w-3.5 text-slate-400" />
               </div>
               <input
                 type="text"
@@ -198,16 +206,16 @@ const CategoriesPage = () => {
                 placeholder="Search categories..."
                 value={searchQuery}
                 onChange={handleSearchChange}
-                className="bg-gray-100 pl-10 py-2 block w-full rounded-md border-gray-500 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 text-sm"
+                className="input-field !pl-9 !pr-8 !text-xs"
               />
               {searchQuery && (
                 <button
+                  type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute inset-y-0 right-0 pr-3 flex items-center"
+                  aria-label="Clear search"
+                  className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
                 >
-                  <svg className="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
+                  <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
@@ -215,85 +223,78 @@ const CategoriesPage = () => {
 
           {/* Department Filter */}
           <div>
-            <div className="relative">
-              <select
-                id="department-filter"
-                value={selectedDepartment}
-                onChange={handleDepartmentChange}
-                className="bg-gray-100 block w-full pl-3 py-2 text-base border-gray-300 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm rounded-md"
-              >
-                <option value="">All Departments</option>
-                {departments.map((dept) => (
-                  <option key={dept.id} value={dept.id}>
-                    {dept.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <select
+              id="department-filter"
+              value={selectedDepartment}
+              onChange={handleDepartmentChange}
+              className="input-field !text-xs"
+            >
+              <option value="">All Departments</option>
+              {departments.map((dept) => (
+                <option key={dept.id} value={dept.id}>
+                  {dept.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           {/* Agent Filter */}
           <div>
-            <div className="relative">
-              <select
-                id="agent-filter"
-                value={selectedAgent}
-                onChange={handleAgentChange}
-                className="bg-gray-100 block w-full pl-3 pr-10 py-2 text-base border-gray-300 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm rounded-md"
-              >
-                <option value="">All Agents</option>
-                {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <select
+              id="agent-filter"
+              value={selectedAgent}
+              onChange={handleAgentChange}
+              className="input-field !text-xs"
+            >
+              <option value="">All Agents</option>
+              {agents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
         {/* Active Filters */}
         {(searchQuery || selectedDepartment || selectedAgent) && (
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-3.5 flex flex-wrap gap-2">
             {searchQuery && (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200">
                 Search: {searchQuery}
                 <button
+                  type="button"
                   onClick={() => setSearchQuery('')}
-                  className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-indigo-600 hover:bg-indigo-200 focus:outline-none"
+                  className="ml-0.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-700"
                 >
                   <span className="sr-only">Remove filter</span>
-                  <svg className="h-2 w-2" stroke="currentColor" fill="none" viewBox="0 0 8 8">
-                    <path strokeLinecap="round" strokeWidth="1.5" d="M1 1l6 6m0-6L1 7" />
-                  </svg>
+                  <X className="h-2.5 w-2.5" />
                 </button>
               </span>
             )}
             {selectedDepartment && (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800">
-                Department: {departments.find(d => d.id === selectedDepartment)?.name}
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200">
+                Department: {departments.find(d => String(d.id) === String(selectedDepartment))?.name}
                 <button
+                  type="button"
                   onClick={() => setSelectedDepartment('')}
-                  className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-indigo-600 hover:bg-indigo-200 focus:outline-none"
+                  className="ml-0.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-700"
                 >
                   <span className="sr-only">Remove filter</span>
-                  <svg className="h-2 w-2" stroke="currentColor" fill="none" viewBox="0 0 8 8">
-                    <path strokeLinecap="round" strokeWidth="1.5" d="M1 1l6 6m0-6L1 7" />
-                  </svg>
+                  <X className="h-2.5 w-2.5" />
                 </button>
               </span>
             )}
             {selectedAgent && (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800">
-                Agent: {agents.find(a => a.id === selectedAgent)?.name}
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200">
+                Agent: {agents.find(a => String(a.id) === String(selectedAgent))?.name}
                 <button
+                  type="button"
                   onClick={() => setSelectedAgent('')}
-                  className="ml-1.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-indigo-600 hover:bg-indigo-200 focus:outline-none"
+                  className="ml-0.5 inline-flex items-center justify-center h-4 w-4 rounded-full text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-700"
                 >
                   <span className="sr-only">Remove filter</span>
-                  <svg className="h-2 w-2" stroke="currentColor" fill="none" viewBox="0 0 8 8">
-                    <path strokeLinecap="round" strokeWidth="1.5" d="M1 1l6 6m0-6L1 7" />
-                  </svg>
+                  <X className="h-2.5 w-2.5" />
                 </button>
               </span>
             )}
@@ -301,94 +302,102 @@ const CategoriesPage = () => {
         )}
       </div>
 
-      <div className="bg-white shadow overflow-hidden border-b border-gray-200 sm:rounded-lg">
-        <table className="min-w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
-            <tr>
-              <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Name
-              </th>
-              <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Description
-              </th>
-              <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                TAT
-              </th>
-              <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Department
-              </th>
-              <th scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Agents
-              </th>
-              <th scope="col" className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Actions
-              </th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {filteredCategories.length > 0 ? (
-              filteredCategories.map((category) => (
-                <tr key={category.id}>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm font-medium text-gray-900">{category.name}</div>
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="text-sm text-gray-500">{category.description}</div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm text-gray-500">
-                      {category.tat_minutes >= 60
-                        ? `${category.tat_minutes} mins (${Number((category.tat_minutes / 60).toFixed(1))}h)`
-                        : `${category.tat_minutes} mins`}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="text-sm text-gray-500">
-                      {departments.find(d => d.id === category.department_id)?.name || 'Unknown'}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4">
-                    <div className="flex flex-wrap gap-1">
-                      {category.users && category.users.length > 0 ? (
-                        category.users.map((user) => (
-                          <span
-                            key={user.id}
-                            className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800"
-                            title={user.email}
-                          >
-                            {user.name}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-sm text-gray-400">No agents assigned</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                    <button
-                      onClick={() => handleEdit(category)}
-                      className="text-indigo-600 hover:text-indigo-900 mr-4"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => handleDelete(category.id)}
-                      className="text-red-600 hover:text-red-900"
-                    >
-                      Delete
-                    </button>
+      <div className="surface-card overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200/80 dark:divide-zinc-800">
+            <thead className="bg-slate-50/80 dark:bg-zinc-950/60">
+              <tr>
+                <th scope="col" className="px-6 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Name
+                </th>
+                <th scope="col" className="px-6 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Description
+                </th>
+                <th scope="col" className="px-6 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  TAT
+                </th>
+                <th scope="col" className="px-6 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Department
+                </th>
+                <th scope="col" className="px-6 py-3 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Agents
+                </th>
+                <th scope="col" className="px-6 py-3 text-right text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody className="bg-white dark:bg-zinc-900 divide-y divide-slate-100 dark:divide-zinc-800">
+              {filteredCategories.length > 0 ? (
+                filteredCategories.map((category) => (
+                  <tr key={category.id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <div className="text-[13px] font-semibold text-slate-900 dark:text-zinc-100">{category.name}</div>
+                    </td>
+                    <td className="px-6 py-4">
+                      <div className="text-xs text-slate-500 dark:text-zinc-400">{category.description || '—'}</div>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <div className="text-xs text-slate-600 dark:text-zinc-300 tabular-nums">
+                        {category.tat_minutes >= 60
+                          ? `${category.tat_minutes} mins (${Number((category.tat_minutes / 60).toFixed(1))}h)`
+                          : `${category.tat_minutes} mins`}
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <div className="text-xs text-slate-600 dark:text-zinc-300">
+                        {departments.find(d => d.id === category.department_id)?.name || 'Unknown'}
+                      </div>
+                    </td>
+                    <td className="px-6 py-4">
+                      <div className="flex flex-wrap gap-1">
+                        {category.users && category.users.length > 0 ? (
+                          category.users.map((user) => (
+                            <span
+                              key={user.id}
+                              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              title={user.email}
+                            >
+                              {user.name}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs text-slate-400">No agents assigned</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleEdit(category)}
+                          className="btn-black !px-2.5 !py-1 text-[11px]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(category.id)}
+                          className="btn-danger !px-2.5 !py-1 text-[11px]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan="6" className="px-6 py-10 text-center text-xs text-slate-400">
+                    No categories found matching your filters
                   </td>
                 </tr>
-              ))
-            ) : (
-              <tr>
-                <td colSpan="6" className="px-6 py-4 text-center text-sm text-gray-500">
-                  No categories found matching your filters
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <Modal
