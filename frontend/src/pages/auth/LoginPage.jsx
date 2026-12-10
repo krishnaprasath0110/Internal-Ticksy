@@ -1,15 +1,47 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { m } from 'framer-motion';
-import { Mail, Lock, AlertCircle, ArrowRight } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { login as authLogin } from '../../services/auth';
 import jwtDecode from 'jwt-decode';
+
+const FuturenseLogoMark = () => (
+  <svg
+    viewBox="0 0 48 48"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className="h-14 w-14 text-white"
+    aria-hidden="true"
+  >
+    {/* Top node */}
+    <circle cx="24" cy="9.5" r="3.75" stroke="currentColor" strokeWidth="2.8" />
+    {/* Shoulder arch connecting left and right nodes */}
+    <path
+      d="M12.5 29.5V26.5C12.5 20.1487 17.6487 15 24 15C30.3513 15 35.5 20.1487 35.5 26.5V29.5"
+      stroke="currentColor"
+      strokeWidth="2.8"
+      strokeLinecap="round"
+    />
+    <circle cx="12.5" cy="32.5" r="2.75" stroke="currentColor" strokeWidth="2.6" />
+    <circle cx="35.5" cy="32.5" r="2.75" stroke="currentColor" strokeWidth="2.6" />
+    {/* Center vertical stem with inner and bottom nodes */}
+    <circle cx="24" cy="23.5" r="2.25" stroke="currentColor" strokeWidth="2.4" />
+    <path
+      d="M24 25.75V35.5"
+      stroke="currentColor"
+      strokeWidth="2.8"
+      strokeLinecap="round"
+    />
+    <circle cx="24" cy="38.5" r="2.75" stroke="currentColor" strokeWidth="2.6" />
+  </svg>
+);
 
 const LoginPage = () => {
   const navigate = useNavigate();
   const { login: contextLogin, isAuthenticated } = useAuth();
   const [formData, setFormData] = useState({ email: '', password: '' });
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -96,110 +128,146 @@ const LoginPage = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#F4F6FA] via-[#EEF2FF]/45 to-[#F4F6FA] dark:from-[#090B10] dark:via-[#0F172A]/50 dark:to-[#090B10] flex flex-col justify-center px-4 py-12">
-      <m.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-        className="mx-auto w-full max-w-sm"
+    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-2">
+      {/* Left Brand Panel */}
+      <div
+        className="relative flex flex-col justify-between overflow-hidden px-7 py-6 sm:px-9 sm:py-8 text-white bg-[#120624]"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 28% 44%, rgba(91, 33, 182, 0.34) 0%, transparent 56%), radial-gradient(circle at 86% 88%, rgba(131, 24, 67, 0.36) 0%, transparent 52%), linear-gradient(145deg, #0D041B 0%, #1B0933 52%, #130624 100%)',
+        }}
       >
-        <div className="flex flex-col items-center mb-6">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 shadow-card mb-3">
-            <img
-              src="/img/fut-favicon.png"
-              alt="Int-Ticksy"
-              className="h-6 w-6 object-contain"
-            />
-          </div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            Sign in to Int-Ticksy
-          </h1>
-          <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-            Futurense Enterprise Helpdesk
-          </p>
+        <div className="text-sm font-normal tracking-normal text-white/95">
+          Internal Ticksy
         </div>
 
-        <div className="surface-card p-6 sm:p-7">
+        <div className="my-auto flex flex-col items-center text-center py-8 lg:py-0">
+          <FuturenseLogoMark />
+          <div className="mt-2.5 text-[26px] sm:text-[28px] font-bold tracking-tight text-white">
+            Futurense
+          </div>
+          <blockquote className="mt-5 text-[24px] sm:text-[44px] font-semibold italic leading-[1.22] tracking-tight text-white">
+            &ldquo;We Build Talent
+            <br />
+            That Builds AI&rdquo;
+          </blockquote>
+        </div>
+
+        <div className="hidden lg:block h-5" />
+      </div>
+
+      {/* Right Sign-in Panel */}
+      <div
+        className="flex items-center justify-center px-4 py-12 sm:px-8"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 88% 72%, #CBE9FA 0%, #E7F5FE 46%, #FFFFFF 88%)',
+        }}
+      >
+        <m.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          className="w-full max-w-[408px] rounded-2xl bg-white p-8 sm:p-9 shadow-[0_14px_45px_-12px_rgba(15,23,42,0.08)] border border-slate-100/90"
+        >
+          <div className="mb-6">
+            <h1 className="text-[22px] font-semibold tracking-tight text-slate-900">
+              Sign in
+            </h1>
+            <p className="mt-1.5 text-[13px] text-slate-500">
+              Enter your email and password to access your workspace.
+            </p>
+          </div>
+
           <form className="space-y-4" onSubmit={handleSubmit}>
             {error && (
-              <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 dark:border-rose-900 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300">
+              <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                 <div>
                   <div className="font-semibold">{error.message}</div>
-                  {error.description && <div className="mt-0.5 opacity-90">{error.description}</div>}
+                  {error.description && (
+                    <div className="mt-0.5 opacity-90">{error.description}</div>
+                  )}
                 </div>
               </div>
             )}
 
             <div>
-              <label htmlFor="email" className="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1.5">
-                Email address
+              <label
+                htmlFor="email"
+                className="block text-[13px] font-medium text-slate-800 mb-1.5"
+              >
+                Email
               </label>
-              <div className="relative">
-                <Mail className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-                <input
-                  id="email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={formData.email}
-                  onChange={handleChange}
-                  placeholder="name@futurense.com"
-                  className="input-field !pl-9"
-                />
-              </div>
+              <input
+                id="email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                value={formData.email}
+                onChange={handleChange}
+                placeholder="name@futurense.com"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F2544] focus:outline-none focus:ring-2 focus:ring-[#0F2544]/10"
+              />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label htmlFor="password" className="block text-xs font-medium text-gray-700 dark:text-gray-300">
+                <label
+                  htmlFor="password"
+                  className="block text-[13px] font-medium text-slate-800"
+                >
                   Password
                 </label>
                 <Link
                   to="/forgot-password"
-                  className="text-xs font-medium text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors"
+                  className="text-xs font-medium text-[#0F2544] hover:underline transition-colors"
                 >
-                  Forgot password?
+                  Forgot password
                 </Link>
               </div>
               <div className="relative">
-                <Lock className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                 <input
                   id="password"
                   name="password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   required
                   value={formData.password}
                   onChange={handleChange}
-                  placeholder="••••••••"
-                  className="input-field !pl-9"
+                  placeholder="Enter your password"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F2544] focus:outline-none focus:ring-2 focus:ring-[#0F2544]/10"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 transition-colors"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
               </div>
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="btn-black w-full !py-2 mt-2"
+              className="mt-2 flex w-full items-center justify-center rounded-lg bg-[#0F2544] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#163156] focus:outline-none focus:ring-2 focus:ring-[#0F2544]/30 disabled:opacity-60 disabled:pointer-events-none"
             >
               {loading ? (
-                <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white dark:border-gray-900/30 dark:border-t-gray-900" />
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
               ) : (
-                <>
-                  <span>Sign in</span>
-                  <ArrowRight className="h-4 w-4" />
-                </>
+                'Sign in'
               )}
             </button>
           </form>
-        </div>
-
-        <p className="mt-6 text-center text-[11px] text-gray-400">
-          Need access? Contact your platform administrator.
-        </p>
-      </m.div>
+        </m.div>
+      </div>
     </div>
   );
 };
