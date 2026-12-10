@@ -138,7 +138,7 @@ const OpenTicketPeopleStack = ({
               transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
               onClick={() => onSelectPerson && onSelectPerson(isSelected ? '' : String(person.id))}
               title={`${person.name}${count > 0 ? ` — ${count} open` : ''}`}
-              className={`inline-flex items-center gap-2.5 rounded-full border pl-1.5 pr-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex cursor-pointer items-center gap-2.5 rounded-full border pl-1.5 pr-3 py-1.5 text-xs font-medium transition-colors ${
                 isSelected
                   ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900 shadow-subtle'
                   : 'border-gray-200/90 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:border-gray-300 dark:hover:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800 shadow-subtle'
@@ -250,7 +250,7 @@ const OpenTicketPeopleStack = ({
                         setPopupOpen(false);
                         onSelectPerson && onSelectPerson(isSelected ? '' : String(person.id));
                       }}
-                      className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
                         isSelected
                           ? 'bg-slate-100 dark:bg-zinc-800 font-semibold text-slate-900 dark:text-white'
                           : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800/60'

@@ -1,11 +1,15 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { LazyMotion, domAnimation } from 'framer-motion';
 import TicketThreadSection from './TicketThreadSection';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
   default: { get: jest.fn() },
 }));
+
+const renderWithMotion = (ui) =>
+  render(<LazyMotion features={domAnimation}>{ui}</LazyMotion>);
 
 describe('TicketThreadSection', () => {
   const sampleThreads = [
@@ -39,7 +43,7 @@ describe('TicketThreadSection', () => {
   test('renders top composer, comment count, sort control, and nested replies', () => {
     const onCreateReply = jest.fn().mockResolvedValue(true);
 
-    render(
+    renderWithMotion(
       <TicketThreadSection
         threads={sampleThreads}
         ticket={{ id: 101, created_by: { id: 10, name: 'Noah Pierre', email: 'noah@futurense.com' } }}
@@ -57,10 +61,59 @@ describe('TicketThreadSection', () => {
     expect(screen.getByText('Ticket routed to Support Department')).toBeInTheDocument();
   });
 
+  test('renders origin anchor, Email -> Ticksy badge without flow guide or Sent via Email, and branch collapse', () => {
+    const onCreateReply = jest.fn().mockResolvedValue(true);
+    const emailThreads = [
+      {
+        id: 11,
+        message: 'Please try clearing your browser cache.',
+        created_at: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
+        is_system: false,
+        user: {
+          id: 20,
+          name: 'Rahul Verma',
+          email: 'rahul@futurense.com',
+          role: { name: 'agent' },
+        },
+      },
+      {
+        id: 12,
+        message: '[Email reply from Priya Sharma <priya@example.com>]\n\nDone, it works now!',
+        created_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+        is_system: false,
+        user: null,
+      },
+    ];
+
+    renderWithMotion(
+      <TicketThreadSection
+        threads={emailThreads}
+        ticket={{
+          id: 202,
+          sender_name: 'Priya Sharma',
+          sender_email: 'priya@example.com',
+          created_at: new Date(Date.now() - 40 * 60 * 1000).toISOString(),
+        }}
+        onCreateReply={onCreateReply}
+      />
+    );
+
+    expect(screen.queryByLabelText('Email and Ticksy conversation flow')).not.toBeInTheDocument();
+    expect(screen.queryByText('Sent via Email')).not.toBeInTheDocument();
+    expect(screen.getByText('Raised via Email')).toBeInTheDocument();
+    expect(screen.getByText('Email → Ticksy')).toBeInTheDocument();
+    expect(screen.getByText('Done, it works now!')).toBeInTheDocument();
+    expect(screen.queryByText(/\[Email reply from/i)).not.toBeInTheDocument();
+
+    const toggleBtn = screen.getByRole('button', { name: 'Hide 1 reply' });
+    fireEvent.click(toggleBtn);
+    expect(screen.getByRole('button', { name: 'Show 1 reply' })).toBeInTheDocument();
+  });
+
   test('clicking Reply opens inline composer and passes parentThread to onCreateReply', async () => {
     const onCreateReply = jest.fn().mockResolvedValue(true);
 
-    render(
+    renderWithMotion(
       <TicketThreadSection
         threads={sampleThreads}
         ticket={{ id: 101 }}

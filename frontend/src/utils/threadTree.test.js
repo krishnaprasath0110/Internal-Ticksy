@@ -2,6 +2,7 @@ import {
   formatThreadAuthor,
   formatReplyMessage,
   parseThreadReplyMeta,
+  getThreadChannelMeta,
   buildThreadTree,
   parseFormattedSegments,
 } from './threadTree';
@@ -27,7 +28,86 @@ describe('threadTree utilities', () => {
       parentId: 42,
       replyToName: 'Noah Pierre',
       cleanMessage: 'Here is the breakdown.',
+      emailFromLabel: null,
     });
+  });
+
+  test('parseThreadReplyMeta strips [Email reply from ...] prefix cleanly', () => {
+    const parsed = parseThreadReplyMeta({
+      id: 77,
+      message: '[Email reply from Priya Sharma <priya@example.com>]\n\nStill seeing VPN error 412.',
+      is_system: false,
+      user: null,
+    });
+
+    expect(parsed).toEqual({
+      parentId: null,
+      replyToName: null,
+      cleanMessage: 'Still seeing VPN error 412.',
+      emailFromLabel: 'Priya Sharma <priya@example.com>',
+    });
+    expect(
+      formatThreadAuthor({
+        message: '[Email reply from Priya Sharma <priya@example.com>]\n\nStill seeing VPN error 412.',
+      })
+    ).toBe('Priya Sharma');
+  });
+
+  test('buildThreadTree auto-chains inbound email replies under preceding staff reply', () => {
+    const ticket = {
+      id: 101,
+      sender_email: 'priya@example.com',
+      sender_name: 'Priya Sharma',
+    };
+    const threads = [
+      {
+        id: 1,
+        message: 'Please reset Cisco AnyConnect and reconnect.',
+        created_at: '2026-12-10T08:05:00Z',
+        is_system: false,
+        user: { id: 20, name: 'Rahul', email: 'rahul@futurense.com', role: { name: 'agent' } },
+      },
+      {
+        id: 2,
+        message: '[Email reply from Priya Sharma <priya@example.com>]\n\nTried resetting, still error 412.',
+        created_at: '2026-12-10T08:12:00Z',
+        is_system: false,
+        user: null,
+      },
+      {
+        id: 3,
+        message: 'Replying to @Priya Sharma (#2):\nRegenerating your VPN cert now.',
+        created_at: '2026-12-10T08:20:00Z',
+        is_system: false,
+        user: { id: 20, name: 'Rahul', email: 'rahul@futurense.com', role: { name: 'agent' } },
+      },
+    ];
+
+    const tree = buildThreadTree(threads, 'asc', { ticket });
+    expect(tree).toHaveLength(1);
+    expect(tree[0].id).toBe(1);
+    expect(tree[0].channelMeta.channel).toBe('ticksy_to_email');
+    expect(tree[0].children).toHaveLength(1);
+    expect(tree[0].children[0].id).toBe(2);
+    expect(tree[0].children[0].autoLinked).toBe(true);
+    expect(tree[0].children[0].cleanMessage).toBe('Tried resetting, still error 412.');
+    expect(tree[0].children[0].channelMeta.channel).toBe('email_inbound');
+    expect(tree[0].children[0].children).toHaveLength(1);
+    expect(tree[0].children[0].children[0].id).toBe(3);
+  });
+
+  test('getThreadChannelMeta classifies system, email_inbound, ticksy_to_email, and ticksy_web', () => {
+    const emailTicket = { id: 10, sender_email: 'user@example.com' };
+    expect(getThreadChannelMeta({ is_system: true }, emailTicket).channel).toBe('system');
+    expect(
+      getThreadChannelMeta({ message: '[Email reply from user@example.com]\nHi', user: null }, emailTicket).channel
+    ).toBe('email_inbound');
+    expect(
+      getThreadChannelMeta({ user: { role: { name: 'agent' } }, message: 'Checking' }, emailTicket).channel
+    ).toBe('ticksy_to_email');
+    expect(
+      getThreadChannelMeta({ user: { role: { name: 'agent' } }, message: 'Internal note' }, { id: 11 }).channel
+    ).toBe('ticksy_web');
   });
 
   test('buildThreadTree constructs nested hierarchy and sorts roots without reordering children', () => {

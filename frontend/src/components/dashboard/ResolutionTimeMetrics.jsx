@@ -116,12 +116,14 @@ const ResolutionTimeMetrics = ({ programId = '', batchId = '' }) => {
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2 }}
-      className="surface-card flex flex-col h-full p-5 sm:p-6"
+      className="surface-card-3d flex flex-col h-full p-5 sm:p-6"
     >
       <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
         <div>
           <div className="flex items-center gap-2">
-            <Clock className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+            <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-violet-100 dark:bg-violet-950/70 text-violet-600 dark:text-violet-400 shadow-subtle">
+              <Clock className="h-3.5 w-3.5" strokeWidth={2} />
+            </span>
             <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
               Open Ticket FRT Ageing
             </h2>
@@ -159,9 +161,9 @@ const ResolutionTimeMetrics = ({ programId = '', batchId = '' }) => {
               type="button"
               disabled={count <= 0}
               onClick={() => handleFrtBucketClick(b.key)}
-              className={`text-left rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-gradient-to-br from-slate-50/70 to-white dark:from-zinc-950/60 dark:to-zinc-900 p-4 sm:p-5 shadow-subtle transition-all ${
+              className={`text-left rounded-2xl border border-slate-200/90 border-b-[3px] border-b-slate-300/80 dark:border-zinc-800 dark:border-b-zinc-950 bg-gradient-to-br from-slate-50/70 to-white dark:from-zinc-950/60 dark:to-zinc-900 p-4 sm:p-5 shadow-subtle transition-all duration-150 ${
                 count > 0
-                  ? 'hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-card active:scale-[0.99] cursor-pointer'
+                  ? 'hover:-translate-y-0.5 hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-card active:translate-y-0 cursor-pointer'
                   : 'opacity-75 cursor-default'
               }`}
             >

@@ -1,4 +1,16 @@
 const REPLY_PREFIX_REGEX = /^Replying to @([^\n]+?) \(#(\d+)\):\r?\n([\s\S]*)$/;
+const EMAIL_REPLY_PREFIX_REGEX = /^\[Email reply from ([^\]]+)\]\s*(?:\r?\n)*/;
+const STAFF_ROLES = new Set(['agent', 'department-manager', 'general-manager', 'admin']);
+
+function extractDisplaySender(rawLabel = '') {
+  const trimmed = String(rawLabel || '').trim();
+  if (!trimmed) return 'External Email';
+  const bracketMatch = trimmed.match(/^([^<]+)<([^>]+)>$/);
+  if (bracketMatch && bracketMatch[1].trim()) {
+    return bracketMatch[1].trim();
+  }
+  return trimmed;
+}
 
 export function formatThreadAuthor(thread) {
   if (!thread) return 'User';
@@ -7,7 +19,7 @@ export function formatThreadAuthor(thread) {
   const match =
     typeof thread.message === 'string' &&
     thread.message.match(/^\[Email reply from ([^\]]+)\]/);
-  return match ? match[1] : 'External Email';
+  return match ? extractDisplaySender(match[1]) : 'External Email';
 }
 
 /**
@@ -22,21 +34,101 @@ export function formatReplyMessage(parentThread, body) {
 }
 
 /**
- * Extracts parent reference metadata from a thread message if present.
+ * Extracts parent reference metadata and strips internal/email prefixes
+ * so rendered comments display clean message text.
  */
 export function parseThreadReplyMeta(thread) {
   const raw = typeof thread?.message === 'string' ? thread.message : '';
   if (thread?.is_system) {
-    return { parentId: null, replyToName: null, cleanMessage: raw };
+    return { parentId: null, replyToName: null, cleanMessage: raw, emailFromLabel: null };
   }
+
+  let parentId = null;
+  let replyToName = null;
+  let body = raw;
+
   const match = raw.match(REPLY_PREFIX_REGEX);
-  if (!match) {
-    return { parentId: null, replyToName: null, cleanMessage: raw };
+  if (match) {
+    parentId = Number(match[2]);
+    replyToName = match[1].trim();
+    body = match[3];
   }
+
+  let emailFromLabel = null;
+  const emailMatch = body.match(EMAIL_REPLY_PREFIX_REGEX);
+  if (emailMatch) {
+    emailFromLabel = emailMatch[1].trim();
+    body = body.slice(emailMatch[0].length);
+  }
+
   return {
-    parentId: Number(match[2]),
-    replyToName: match[1].trim(),
-    cleanMessage: match[3],
+    parentId,
+    replyToName,
+    cleanMessage: body,
+    emailFromLabel,
+  };
+}
+
+/**
+ * Classifies a thread entry's communication channel in the Email <-> Ticksy loop.
+ */
+export function getThreadChannelMeta(thread, ticket = null) {
+  if (!thread || thread.is_system) {
+    return { channel: 'system', label: 'System', isEmail: false, isStaff: false };
+  }
+
+  const roleName = thread.user?.role?.name;
+  const isStaff = Boolean(roleName && STAFF_ROLES.has(roleName));
+  const hasEmailPrefix =
+    typeof thread.message === 'string' && EMAIL_REPLY_PREFIX_REGEX.test(thread.message);
+  const ticketHasEmailContext = Boolean(
+    ticket?.sender_email || ticket?.email_message_id || ticket?.created_by?.email
+  );
+
+  if (hasEmailPrefix || !thread.user) {
+    return {
+      channel: 'email_inbound',
+      label: 'Email → Ticksy',
+      isEmail: true,
+      isStaff: false,
+    };
+  }
+
+  if (isStaff) {
+    return ticketHasEmailContext
+      ? {
+          channel: 'ticksy_to_email',
+          label: 'Sent via Email',
+          isEmail: true,
+          isStaff: true,
+        }
+      : {
+          channel: 'ticksy_web',
+          label: 'Ticksy Reply',
+          isEmail: false,
+          isStaff: true,
+        };
+  }
+
+  const isRequesterFromEmailTicket = Boolean(
+    ticket?.sender_email &&
+      thread.user?.email &&
+      ticket.sender_email.toLowerCase() === thread.user.email.toLowerCase()
+  );
+  if (isRequesterFromEmailTicket && !parseThreadReplyMeta(thread).parentId) {
+    return {
+      channel: 'email_inbound',
+      label: 'Email → Ticksy',
+      isEmail: true,
+      isStaff: false,
+    };
+  }
+
+  return {
+    channel: 'ticksy_web',
+    label: 'Requester',
+    isEmail: false,
+    isStaff: false,
   };
 }
 
@@ -69,22 +161,52 @@ function wouldCreateCycle(nodeMap, childId, candidateParentId) {
 
 /**
  * Converts a flat thread list into a hierarchical parent-child tree.
+ * Automatically chains unlinked inbound email replies beneath the preceding
+ * staff reply so Email <-> Ticksy conversations render as a connected graph.
  * Root threads follow `sortOrder` ('desc' = Most recent first, 'asc' = Oldest first),
  * while nested replies stay chronological ('asc') under their parent.
  */
-export function buildThreadTree(threads = [], sortOrder = 'desc') {
+export function buildThreadTree(threads = [], sortOrder = 'desc', options = {}) {
+  const { ticket = null, autoChainEmail = true } = options;
   const list = Array.isArray(threads) ? threads : [];
   const nodeMap = new Map();
 
   for (const thread of list) {
     const meta = parseThreadReplyMeta(thread);
+    const channelMeta = getThreadChannelMeta(thread, ticket);
     nodeMap.set(thread.id, {
       ...thread,
       parentId: meta.parentId,
       replyToName: meta.replyToName,
       cleanMessage: meta.cleanMessage,
+      emailFromLabel: meta.emailFromLabel,
+      channelMeta,
+      autoLinked: false,
       children: [],
     });
+  }
+
+  if (autoChainEmail) {
+    const chronoNodes = sortByOrder(
+      Array.from(nodeMap.values()).filter((n) => !n.is_system),
+      'asc'
+    );
+    let latestStaffNode = null;
+    for (const node of chronoNodes) {
+      if (node.channelMeta?.isStaff) {
+        latestStaffNode = node;
+      } else if (
+        node.channelMeta?.channel === 'email_inbound' &&
+        node.parentId == null &&
+        latestStaffNode &&
+        latestStaffNode.id !== node.id &&
+        !wouldCreateCycle(nodeMap, node.id, latestStaffNode.id)
+      ) {
+        node.parentId = latestStaffNode.id;
+        node.autoLinked = true;
+        node.replyToName = formatThreadAuthor(latestStaffNode);
+      }
+    }
   }
 
   const roots = [];

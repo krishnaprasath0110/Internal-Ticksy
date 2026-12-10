@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search, X, Users } from 'lucide-react';
+import { Search, X, Users, ChevronRight } from 'lucide-react';
 import Avatar from '../common/Avatar';
 
 const AgentsList = ({ agents = [], selectedAgent, onAgentSelect }) => {
@@ -77,22 +77,41 @@ const AgentsList = ({ agents = [], selectedAgent, onAgentSelect }) => {
                     <button
                       key={agent.id}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => onAgentSelect(agent)}
-                      className={`dialer-row flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left ${
+                      className={`dialer-row cursor-pointer flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors ${
                         selected
-                          ? 'bg-slate-100/90 dark:bg-zinc-800 font-medium'
-                          : 'hover:bg-slate-50 dark:hover:bg-zinc-800/40'
+                          ? 'bg-gradient-to-r from-violet-50 via-indigo-50/75 to-white dark:from-violet-950/60 dark:via-indigo-950/40 dark:to-zinc-900 border-l-[3px] border-l-[#6D28D9] dark:border-l-violet-400 shadow-[inset_0_0_0_1px_rgba(124,58,237,0.16)] dark:shadow-[inset_0_0_0_1px_rgba(167,139,250,0.22)]'
+                          : 'border-l-[3px] border-l-transparent hover:bg-slate-50 dark:hover:bg-zinc-800/40'
                       }`}
                     >
                       <Avatar name={agent.name} email={agent.email} size="sm" />
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
+                        <div
+                          className={`text-xs truncate ${
+                            selected
+                              ? 'font-semibold text-violet-950 dark:text-white'
+                              : 'font-medium text-gray-900 dark:text-gray-100'
+                          }`}
+                        >
                           {agent.name}
                         </div>
-                        <div className="text-[11px] text-gray-400 truncate">
+                        <div
+                          className={`text-[11px] truncate ${
+                            selected
+                              ? 'text-violet-700/80 dark:text-violet-300/80'
+                              : 'text-gray-400'
+                          }`}
+                        >
                           {agent.team?.name ? `${agent.team.name} · ${agent.email}` : agent.email}
                         </div>
                       </div>
+                      {selected && (
+                        <span className="inline-flex items-center gap-1 shrink-0 rounded-full bg-violet-100 dark:bg-violet-900/70 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-200">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#6D28D9] dark:bg-violet-300" />
+                          <ChevronRight className="h-3 w-3" />
+                        </span>
+                      )}
                     </button>
                   );
                 })}

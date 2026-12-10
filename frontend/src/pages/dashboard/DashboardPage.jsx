@@ -1,13 +1,7 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { m } from 'framer-motion';
 import {
-  Activity,
-  CircleDot,
-  Clock,
-  CheckCircle2,
-  Check,
-  AlertOctagon,
   RefreshCw,
   BarChart3,
   ListFilter,
@@ -19,6 +13,7 @@ import { dashboardService } from '../../services/dashboard';
 import { useAuth } from '../../context/AuthContext';
 import { ROLES, isGlobalViewer, isDepartmentManager } from '../../utils/roles';
 import OpenTicketPeopleStack from '../../components/tickets/OpenTicketPeopleStack';
+import Avatar from '../../components/common/Avatar';
 import AgentsList from '../../components/dashboard/AgentsList';
 import AgentMetrics from '../../components/dashboard/AgentMetrics';
 import ResolutionTimeMetrics from '../../components/dashboard/ResolutionTimeMetrics';
@@ -27,32 +22,7 @@ import FRTMetrics from '../../components/dashboard/FRTMetrics';
 import ClosureSlaHealth from '../../components/dashboard/ClosureSlaHealth';
 import AgentActiveTicketBreakdown from '../../components/dashboard/AgentActiveTicketBreakdown';
 import AgentQueueSection from '../../components/dashboard/AgentQueueSection';
-
-const KpiCard = ({ title, count, subtitle, icon: Icon, iconBg, iconColor, gradient, to }) => (
-  <Link to={to} className="block group">
-    <div
-      className={`h-full rounded-2xl border border-slate-200/80 dark:border-zinc-800 ${
-        gradient || 'bg-white dark:bg-zinc-900'
-      } p-5 sm:p-6 shadow-card transition-all duration-200 group-hover:shadow-card-hover group-hover:-translate-y-0.5 group-hover:border-slate-300/90 dark:group-hover:border-zinc-700`}
-    >
-      <div className="flex items-center justify-between gap-3 mb-3">
-        <span className="text-xs font-medium text-slate-500 dark:text-zinc-400">{title}</span>
-        <span className={`flex h-9 w-9 items-center justify-center rounded-xl shadow-subtle ${iconBg}`}>
-          <Icon className={`h-4 w-4 ${iconColor}`} strokeWidth={1.8} />
-        </span>
-      </div>
-      <div className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white tabular-nums">
-        {count}
-      </div>
-      {subtitle && (
-        <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400 dark:text-zinc-500">
-          <span>{subtitle}</span>
-          <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition-opacity" />
-        </div>
-      )}
-    </div>
-  </Link>
-);
+import HeroStatDeck3D from '../../components/dashboard/HeroStatDeck3D';
 
 const DashboardPage = () => {
   const { user } = useAuth();
@@ -83,6 +53,7 @@ const DashboardPage = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [recentTicketsLoaded, setRecentTicketsLoaded] = useState(false);
   const [selectedDepartmentFilter, setSelectedDepartmentFilter] = useState('all');
+  const hasAutoSelectedAgentRef = useRef(false);
 
   const agentOnlyList = useMemo(
     () => (agents || []).filter((a) => a?.role?.name === ROLES.AGENT),
@@ -236,6 +207,24 @@ const DashboardPage = () => {
   }, [user, fetchData, fetchTicketCounts, fetchOpenPeople, fetchAgentDashboard]);
 
   useEffect(() => {
+    if (filteredAgents.length === 0) {
+      if (selectedAgent) setSelectedAgent(null);
+      return;
+    }
+
+    const stillInList =
+      selectedAgent && filteredAgents.some((a) => String(a.id) === String(selectedAgent.id));
+
+    if (!hasAutoSelectedAgentRef.current || (selectedAgent && !stillInList)) {
+      const openIds = new Set((openPeople || []).map((p) => String(p.id)));
+      const preferred =
+        filteredAgents.find((a) => openIds.has(String(a.id))) || filteredAgents[0];
+      hasAutoSelectedAgentRef.current = true;
+      setSelectedAgent(preferred);
+    }
+  }, [filteredAgents, openPeople, selectedAgent]);
+
+  useEffect(() => {
     if (selectedAgent) fetchAgentDashboard(selectedAgent.id);
   }, [selectedAgent, fetchAgentDashboard]);
 
@@ -296,7 +285,6 @@ const DashboardPage = () => {
     );
   }
 
-  const totalActive = (ticketCounts.open || 0) + (ticketCounts.in_progress || 0);
   const openRecentTickets = recentTickets.filter((t) => t.status?.name === 'open');
   const inProgressRecentTickets = recentTickets.filter((t) => t.status?.name === 'in-progress');
   const canViewOpsAnalytics = isGlobalViewer(user) || isDepartmentManager(user);
@@ -371,92 +359,8 @@ const DashboardPage = () => {
 
       {mainTab === 'dashboard' ? (
         <div className="space-y-6">
-          {/* Spacious 3-column KPI Grid (never cramped 6-in-a-row) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <KpiCard
-              title="Total Active"
-              count={totalActive}
-              subtitle="Open + In Progress"
-              icon={Activity}
-              iconBg="bg-slate-100 dark:bg-zinc-800"
-              iconColor="text-slate-700 dark:text-zinc-200"
-              gradient="bg-gradient-to-br from-white via-white to-slate-50/95 dark:from-zinc-900 dark:via-zinc-900 dark:to-zinc-800/70"
-              to="/tickets?status=open,in-progress"
-            />
-            <KpiCard
-              title="Open Tickets"
-              count={ticketCounts.open || 0}
-              subtitle="Awaiting action or triage"
-              icon={CircleDot}
-              iconBg="bg-emerald-50 dark:bg-emerald-950/60"
-              iconColor="text-emerald-600 dark:text-emerald-400"
-              gradient="bg-gradient-to-br from-white via-white to-emerald-50/55 dark:from-zinc-900 dark:via-zinc-900 dark:to-emerald-950/25"
-              to="/tickets?status=open"
-            />
-            <KpiCard
-              title="In Progress"
-              count={ticketCounts.in_progress || 0}
-              subtitle="Currently being worked"
-              icon={Clock}
-              iconBg="bg-amber-50 dark:bg-amber-950/60"
-              iconColor="text-amber-600 dark:text-amber-400"
-              gradient="bg-gradient-to-br from-white via-white to-amber-50/55 dark:from-zinc-900 dark:via-zinc-900 dark:to-amber-950/25"
-              to="/tickets?status=in-progress"
-            />
-            <KpiCard
-              title="Resolved"
-              count={ticketCounts.resolved || 0}
-              subtitle="Awaiting final confirmation"
-              icon={Check}
-              iconBg="bg-sky-50 dark:bg-sky-950/60"
-              iconColor="text-sky-600 dark:text-sky-400"
-              gradient="bg-gradient-to-br from-white via-white to-sky-50/55 dark:from-zinc-900 dark:via-zinc-900 dark:to-sky-950/25"
-              to="/tickets?status=resolved"
-            />
-            <KpiCard
-              title="Closed"
-              count={ticketCounts.closed || 0}
-              subtitle="Completed tickets"
-              icon={CheckCircle2}
-              iconBg="bg-indigo-50 dark:bg-indigo-950/60"
-              iconColor="text-indigo-600 dark:text-indigo-400"
-              gradient="bg-gradient-to-br from-white via-white to-indigo-50/45 dark:from-zinc-900 dark:via-zinc-900 dark:to-indigo-950/25"
-              to="/tickets?status=closed"
-            />
-
-            {/* Spacious Delayed Tickets Card */}
-            <div className="h-full rounded-2xl border border-rose-200/80 dark:border-rose-900/70 bg-gradient-to-br from-rose-50/75 via-white to-rose-50/40 dark:from-rose-950/35 dark:via-zinc-900 dark:to-rose-950/20 p-5 sm:p-6 shadow-card">
-              <div className="flex items-center justify-between gap-3 mb-3">
-                <span className="text-xs font-semibold text-rose-700 dark:text-rose-300">
-                  Delayed Tickets
-                </span>
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-100 dark:bg-rose-950/80 shadow-subtle">
-                  <AlertOctagon className="h-4 w-4 text-rose-600 dark:text-rose-400" strokeWidth={1.8} />
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <Link
-                  to="/tickets?delayed=true&status=open"
-                  className="rounded-xl border border-rose-200/70 dark:border-rose-900/60 bg-white dark:bg-zinc-900 p-3.5 shadow-subtle hover:border-rose-300 hover:shadow-card transition-all"
-                >
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">Open</div>
-                  <div className="mt-0.5 text-xl font-semibold text-slate-900 dark:text-white tabular-nums">
-                    {ticketCounts.delayed_open || 0}
-                  </div>
-                </Link>
-                <Link
-                  to="/tickets?delayed=true&status=in-progress"
-                  className="rounded-xl border border-rose-200/70 dark:border-rose-900/60 bg-white dark:bg-zinc-900 p-3.5 shadow-subtle hover:border-rose-300 hover:shadow-card transition-all"
-                >
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">In Progress</div>
-                  <div className="mt-0.5 text-xl font-semibold text-slate-900 dark:text-white tabular-nums">
-                    {ticketCounts.delayed_in_progress || 0}
-                  </div>
-                </Link>
-              </div>
-            </div>
-          </div>
+          {/* 3D Tactile Hero Cards (cartoon_cards.jpg inspired) */}
+          <HeroStatDeck3D ticketCounts={ticketCounts} />
 
           {/* 2-Column Analytical Cards: Open Ticket FRT + SLA Health */}
           {canViewOpsAnalytics && (
@@ -479,7 +383,7 @@ const DashboardPage = () => {
 
           {/* Organization Agent Workload Inspector */}
           {canViewOpsAnalytics && (
-            <div className="surface-card overflow-hidden">
+            <div className="surface-card-3d overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 dark:border-gray-800 px-5 py-4 sm:px-6">
                 <div>
                   <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
@@ -539,6 +443,24 @@ const DashboardPage = () => {
                       <div className="flex-1 min-h-[220px] animate-pulse rounded-xl bg-gray-100 dark:bg-gray-800/70" />
                     ) : (
                       <div className="space-y-5">
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-violet-200/70 dark:border-violet-800/60 bg-gradient-to-r from-violet-50/80 via-indigo-50/40 to-white dark:from-violet-950/40 dark:via-zinc-900 dark:to-zinc-900 px-4 py-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Avatar name={selectedAgent.name} email={selectedAgent.email} size="sm" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-gray-900 dark:text-white truncate">
+                                {selectedAgent.name}
+                              </div>
+                              <div className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                                {selectedAgent.department?.name ||
+                                  (selectedAgent.is_initial_agent ? 'Initial Support Group' : 'Support Agent')}
+                                {selectedAgent.team?.name ? ` · ${selectedAgent.team.name}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-violet-100 dark:bg-violet-900/70 px-2.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-200">
+                            Active View
+                          </span>
+                        </div>
                         <AgentMetrics
                           agent={selectedAgent}
                           tickets={agentDashboardData?.tickets || []}
@@ -566,7 +488,7 @@ const DashboardPage = () => {
                                 <Link
                                   key={t.id}
                                   to={`/tickets/${t.id}`}
-                                  className="dialer-row flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-zinc-800 px-4 py-3 hover:bg-slate-50/90 dark:hover:bg-zinc-800/40"
+                                  className="dialer-row cursor-pointer flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-zinc-800 px-4 py-3 hover:bg-slate-50/90 dark:hover:bg-zinc-800/40"
                                 >
                                   <div className="min-w-0">
                                     <div className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
@@ -600,7 +522,7 @@ const DashboardPage = () => {
           {/* Agent Self View */}
           {user?.role?.name === ROLES.AGENT && (
             <div className="space-y-5">
-              <div className="surface-card p-5 sm:p-6">
+              <div className="surface-card-3d p-5 sm:p-6">
                 <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">
                   My Work Queue Metrics
                 </h2>
@@ -627,7 +549,7 @@ const DashboardPage = () => {
         </div>
       ) : (
         /* Recent Tickets Tab */
-        <div className="surface-card overflow-hidden">
+        <div className="surface-card-3d overflow-hidden">
           <div className="flex items-center gap-1 border-b border-gray-100 dark:border-gray-800 px-5 pt-2">
             <button
               type="button"
@@ -682,7 +604,7 @@ const RecentTicketColumn = ({ title, tickets, showStatus = false }) => (
           <Link
             key={t.id}
             to={`/tickets/${t.id}`}
-            className="dialer-row flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-slate-50/90 dark:hover:bg-zinc-800/40"
+            className="dialer-row cursor-pointer flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-slate-50/90 dark:hover:bg-zinc-800/40"
           >
             <div className="min-w-0">
               <div className="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">

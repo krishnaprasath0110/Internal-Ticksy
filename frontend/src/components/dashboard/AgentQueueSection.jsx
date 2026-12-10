@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { UserCheck, Inbox, ArrowUpRight, UserPlus } from 'lucide-react';
 import { ticketService } from '../../services/ticket';
@@ -51,6 +51,7 @@ const mergeQueueSilently = (prev, incoming) => {
 };
 
 const AgentQueueSection = ({ user, onTicketClaimed }) => {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('assigned');
   const [assignedTickets, setAssignedTickets] = useState([]);
   const [availableTickets, setAvailableTickets] = useState([]);
@@ -119,7 +120,7 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
   const shownTickets = activeTab === 'assigned' ? assignedTickets : availableTickets;
 
   return (
-    <div className="surface-card overflow-hidden">
+    <div className="surface-card-3d overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 dark:border-gray-800 px-5 py-4 sm:px-6">
         <div>
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
@@ -194,10 +195,15 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
               {shownTickets.map((ticket) => {
                 const prio = (ticket.priority || 'low').toLowerCase();
                 return (
-                  <tr key={ticket.id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                  <tr
+                    key={ticket.id}
+                    onClick={() => navigate(`/tickets/${ticket.id}`)}
+                    className="dialer-row cursor-pointer hover:bg-slate-50/80 dark:hover:bg-zinc-800/40"
+                  >
                     <td className="py-3 pl-6 pr-3 max-w-xs">
                       <Link
                         to={`/tickets/${ticket.id}`}
+                        onClick={(e) => e.stopPropagation()}
                         className="text-xs font-semibold text-gray-900 dark:text-white hover:underline block truncate"
                       >
                         #{ticket.id} · {ticket.title}
@@ -223,8 +229,11 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
                           <button
                             type="button"
                             disabled={claimingId === ticket.id}
-                            onClick={() => handleClaimTicket(ticket)}
-                            className="btn-black !px-2.5 !py-1 text-[11px]"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleClaimTicket(ticket);
+                            }}
+                            className="btn-black !px-2.5 !py-1 text-[11px] cursor-pointer"
                           >
                             <UserPlus className="h-3 w-3" />
                             {claimingId === ticket.id ? 'Claiming...' : 'Claim'}
@@ -232,7 +241,8 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
                         )}
                         <Link
                           to={`/tickets/${ticket.id}`}
-                          className="rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-1 text-[11px] font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800"
+                          onClick={(e) => e.stopPropagation()}
+                          className="rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-1 text-[11px] font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer"
                         >
                           View
                         </Link>
