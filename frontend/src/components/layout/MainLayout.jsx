@@ -30,18 +30,32 @@ const MainLayout = ({ children }) => {
     if (!isAuthenticated) return undefined;
     let cancelled = false;
     const fetchCounts = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const counts = await dashboardService.getDashboardTicketCounts();
-        if (!cancelled && counts) setTicketCounts(counts);
+        if (!cancelled && counts) {
+          setTicketCounts((prev) => {
+            const keys = Object.keys(counts);
+            if (keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === counts[k])) {
+              return prev;
+            }
+            return counts;
+          });
+        }
       } catch {
         // Non-blocking background count sync
       }
     };
     fetchCounts();
     const timer = setInterval(fetchCounts, 45000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) fetchCounts();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [isAuthenticated]);
 

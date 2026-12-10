@@ -20,6 +20,36 @@ const formatAge = (iso) => {
   return `${Math.floor(hrs / 24)}d`;
 };
 
+const sortNewestFirst = (list) =>
+  [...list].sort((a, b) => {
+    const ta = a?.created_at ? new Date(a.created_at).getTime() : 0;
+    const tb = b?.created_at ? new Date(b.created_at).getTime() : 0;
+    if (tb !== ta) return tb - ta;
+    return (b?.id || 0) - (a?.id || 0);
+  });
+
+const mergeQueueSilently = (prev, incoming) => {
+  const sorted = sortNewestFirst(incoming);
+  const prevById = new Map((prev || []).map((t) => [t.id, t]));
+  const next = sorted.map((item) => {
+    const old = prevById.get(item.id);
+    if (
+      old &&
+      old.updated_at === item.updated_at &&
+      old.status?.id === item.status?.id &&
+      old.priority === item.priority &&
+      old.assigned_to?.id === item.assigned_to?.id
+    ) {
+      return old;
+    }
+    return item;
+  });
+  if (next.length === prev.length && next.every((item, i) => item === prev[i])) {
+    return prev;
+  }
+  return next;
+};
+
 const AgentQueueSection = ({ user, onTicketClaimed }) => {
   const [activeTab, setActiveTab] = useState('assigned');
   const [assignedTickets, setAssignedTickets] = useState([]);
@@ -29,10 +59,10 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
 
   const initialAgent = isInitialAgent(user);
 
-  const fetchQueues = useCallback(async () => {
+  const fetchQueues = useCallback(async ({ silent = false } = {}) => {
     if (!user?.id) return;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const requests = [
         ticketService.getTicketsPaginated({ scope: 'assigned_to_me', page: 1, page_size: 50 }),
         ticketService.getTicketsPaginated({ scope: 'department_queue', page: 1, page_size: 50 }),
@@ -41,22 +71,35 @@ const AgentQueueSection = ({ user, onTicketClaimed }) => {
         requests.push(ticketService.getTicketsPaginated({ scope: 'initial_triage', page: 1, page_size: 50 }));
       }
       const [assignedRes, deptQueueRes, initialRes] = await Promise.all(requests);
-      setAssignedTickets(assignedRes?.tickets || []);
+      const nextAssigned = assignedRes?.tickets || [];
       const merged = [...(deptQueueRes?.tickets || []), ...(initialRes?.tickets || [])].filter(
         (t) => !t?.assigned_to
       );
-      setAvailableTickets(Array.from(new Map(merged.map((t) => [t.id, t])).values()));
+      const nextAvailable = Array.from(new Map(merged.map((t) => [t.id, t])).values());
+      setAssignedTickets((prev) => (silent ? mergeQueueSilently(prev, nextAssigned) : sortNewestFirst(nextAssigned)));
+      setAvailableTickets((prev) => (silent ? mergeQueueSilently(prev, nextAvailable) : sortNewestFirst(nextAvailable)));
     } catch (err) {
-      console.error('Failed to load agent ticket queues:', err);
+      if (!silent) console.error('Failed to load agent ticket queues:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [user?.id, initialAgent]);
 
   useEffect(() => {
-    fetchQueues();
-    const intervalId = setInterval(fetchQueues, 30000);
-    return () => clearInterval(intervalId);
+    fetchQueues({ silent: false });
+    const runSilent = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchQueues({ silent: true });
+    };
+    const intervalId = setInterval(runSilent, 30000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) runSilent();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [fetchQueues]);
 
   const handleClaimTicket = async (ticket) => {

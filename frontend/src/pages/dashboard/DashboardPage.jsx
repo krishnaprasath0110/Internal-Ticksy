@@ -109,7 +109,14 @@ const DashboardPage = () => {
   const fetchTicketCounts = useCallback(async () => {
     try {
       const countsData = await dashboardService.getDashboardTicketCounts({});
-      if (countsData) setTicketCounts(countsData);
+      if (!countsData) return;
+      setTicketCounts((prev) => {
+        const keys = Object.keys(countsData);
+        if (keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === countsData[k])) {
+          return prev;
+        }
+        return countsData;
+      });
     } catch (err) {
       console.error('Error fetching ticket counts:', err);
     }
@@ -119,32 +126,60 @@ const DashboardPage = () => {
     try {
       const rows = await dashboardService.getAgentOpenTicketAgeingMetrics();
       if (Array.isArray(rows)) {
-        setOpenPeople(
-          rows
-            .filter((r) => (r.total_active || r.open || 0) > 0)
-            .map((r) => ({
-              id: r.agent_id,
-              name: r.agent_name,
-              email: '',
-              openCount: r.total_active ?? r.open ?? 0,
-            }))
-        );
+        const mapped = rows
+          .filter((r) => (r.total_active || r.open || 0) > 0)
+          .map((r) => ({
+            id: r.agent_id,
+            name: r.agent_name,
+            email: '',
+            openCount: r.total_active ?? r.open ?? 0,
+          }));
+        setOpenPeople((prev) => {
+          if (
+            prev.length === mapped.length &&
+            prev.every(
+              (p, i) =>
+                p.id === mapped[i].id &&
+                p.name === mapped[i].name &&
+                p.openCount === mapped[i].openCount
+            )
+          ) {
+            return prev;
+          }
+          return mapped;
+        });
       }
     } catch {
       // silent
     }
   }, []);
 
-  const fetchAgentDashboard = useCallback(async (agentId) => {
+  const fetchAgentDashboard = useCallback(async (agentId, { silent = false } = {}) => {
     if (!agentId) return;
     try {
-      setLoadingAgentData(true);
+      if (!silent) setLoadingAgentData(true);
       const data = await ticketService.getAgentDashboard(agentId, {});
-      setAgentDashboardData(data);
+      setAgentDashboardData((prev) => {
+        if (!silent || !prev || !data) return data;
+        const prevTickets = prev.tickets || [];
+        const nextTickets = data.tickets || [];
+        const ticketsSame =
+          prevTickets.length === nextTickets.length &&
+          prevTickets.every(
+            (t, i) =>
+              t.id === nextTickets[i]?.id &&
+              t.updated_at === nextTickets[i]?.updated_at &&
+              t.status?.id === nextTickets[i]?.status?.id
+          );
+        const catsSame =
+          JSON.stringify(prev.category_breakdown || []) ===
+          JSON.stringify(data.category_breakdown || []);
+        return ticketsSame && catsSame ? prev : data;
+      });
     } catch (err) {
-      console.error('Failed to fetch agent dashboard:', err);
+      if (!silent) console.error('Failed to fetch agent dashboard:', err);
     } finally {
-      setLoadingAgentData(false);
+      if (!silent) setLoadingAgentData(false);
     }
   }, []);
 
@@ -180,14 +215,24 @@ const DashboardPage = () => {
     if (!user) return undefined;
     fetchData();
     fetchOpenPeople();
-    if (user.role?.name === ROLES.AGENT) fetchAgentDashboard(user.id);
+    if (user.role?.name === ROLES.AGENT) fetchAgentDashboard(user.id, { silent: false });
 
-    const intervalId = setInterval(() => {
+    const runSilent = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchTicketCounts();
       fetchOpenPeople();
-      if (user.role?.name === ROLES.AGENT) fetchAgentDashboard(user.id);
-    }, 30000);
-    return () => clearInterval(intervalId);
+      if (user.role?.name === ROLES.AGENT) fetchAgentDashboard(user.id, { silent: true });
+    };
+
+    const intervalId = setInterval(runSilent, 30000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) runSilent();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [user, fetchData, fetchTicketCounts, fetchOpenPeople, fetchAgentDashboard]);
 
   useEffect(() => {

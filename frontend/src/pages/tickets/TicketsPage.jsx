@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { m } from 'framer-motion';
 import { Download, Plus, CheckCircle2 } from 'lucide-react';
@@ -39,6 +39,40 @@ const resolvePresetDateBounds = (preset) => {
     return { startDate: formatLocalDateYmd(start), endDate: todayStr };
   }
   return { startDate: '', endDate: '' };
+};
+
+const sortTicketsNewestFirst = (list) =>
+  [...list].sort((a, b) => {
+    const ta = a?.created_at ? new Date(a.created_at).getTime() : 0;
+    const tb = b?.created_at ? new Date(b.created_at).getTime() : 0;
+    if (tb !== ta) return tb - ta;
+    return (b?.id || 0) - (a?.id || 0);
+  });
+
+const hasTicketChanged = (a, b) =>
+  !a ||
+  !b ||
+  a.id !== b.id ||
+  a.updated_at !== b.updated_at ||
+  a.status?.id !== b.status?.id ||
+  a.status?.name !== b.status?.name ||
+  a.priority !== b.priority ||
+  a.assigned_to?.id !== b.assigned_to?.id ||
+  (a.thread_count || a.threads_count || 0) !== (b.thread_count || b.threads_count || 0) ||
+  Boolean(a.is_delayed) !== Boolean(b.is_delayed) ||
+  Boolean(a.is_archived) !== Boolean(b.is_archived);
+
+const mergeTicketsSilently = (prev, incoming) => {
+  const sorted = sortTicketsNewestFirst(incoming);
+  const prevById = new Map((prev || []).map((t) => [t.id, t]));
+  const next = sorted.map((item) => {
+    const existing = prevById.get(item.id);
+    return existing && !hasTicketChanged(existing, item) ? existing : item;
+  });
+  if (next.length === prev.length && next.every((item, i) => item === prev[i])) {
+    return prev;
+  }
+  return next;
 };
 
 const toUtcDayBoundIso = (dateStr, isEnd = false) => {
@@ -92,6 +126,8 @@ const TicketsPage = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [pageSize] = useState(20);
   const [openTicketAgents, setOpenTicketAgents] = useState([]);
+  const [pendingNewCount, setPendingNewCount] = useState(0);
+  const lastKnownTotalRef = useRef(null);
 
   const handleResolutionFilterChange = (value) => {
     const params = new URLSearchParams(window.location.search);
@@ -239,66 +275,45 @@ const TicketsPage = () => {
     window.history.replaceState({}, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
   }, [currentPage, isInitialized]);
 
-  // Fetch active agents with open tickets for the 5-6 person avatar strip
-  useEffect(() => {
-    let cancelled = false;
-    dashboardService
-      .getAgentOpenTicketAgeingMetrics()
-      .then((rows) => {
-        if (!cancelled && Array.isArray(rows)) {
-          setOpenTicketAgents(
-            rows
-              .filter((r) => (r.total_active || r.open || 0) > 0)
-              .map((r) => ({
-                id: r.agent_id,
-                name: r.agent_name,
-                email: '',
-                openCount: r.total_active ?? r.open ?? 0,
-              }))
-          );
+  const fetchOpenTicketAgents = useCallback(async () => {
+    try {
+      const rows = await dashboardService.getAgentOpenTicketAgeingMetrics();
+      if (!Array.isArray(rows)) return;
+      const mapped = rows
+        .filter((r) => (r.total_active || r.open || 0) > 0)
+        .map((r) => ({
+          id: r.agent_id,
+          name: r.agent_name,
+          email: '',
+          openCount: r.total_active ?? r.open ?? 0,
+        }));
+      setOpenTicketAgents((prev) => {
+        if (
+          prev.length === mapped.length &&
+          prev.every(
+            (p, idx) =>
+              p.id === mapped[idx].id &&
+              p.name === mapped[idx].name &&
+              p.openCount === mapped[idx].openCount
+          )
+        ) {
+          return prev;
         }
-      })
-      .catch(() => {
-        if (!cancelled) setOpenTicketAgents([]);
+        return mapped;
       });
-    return () => {
-      cancelled = true;
-    };
+    } catch {
+      // silent non-critical refresh
+    }
   }, []);
 
+  // Fetch active agents with open tickets for the 5-6 person avatar strip
   useEffect(() => {
-    if (!isInitialized) return undefined;
-    fetchTickets();
-    const intervalId = setInterval(() => {
-      fetchTickets();
-    }, 30000);
-    return () => clearInterval(intervalId);
-  }, [
-    filters,
-    dateRange,
-    resolutionTimeFilter,
-    agentIdFilter,
-    priorityFilter,
-    delayedFilter,
-    frtBucketFilter,
-    closureSlaFilter,
-    statusFilter,
-    searchQuery,
-    departmentFilter,
-    categoryFilter,
-    batchFilter,
-    programFilter,
-    universityFilter,
-    startDateFilter,
-    endDateFilter,
-    ticketScope,
-    isInitialized,
-    currentPage,
-  ]);
+    fetchOpenTicketAgents();
+  }, [fetchOpenTicketAgents]);
 
-  const fetchTickets = async () => {
+  const fetchTickets = useCallback(async ({ silent = false } = {}) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const params = { page: currentPage, page_size: pageSize };
       if (ticketScope && ticketScope !== 'all') params.scope = ticketScope;
       if (agentIdFilter) params.agent_id = agentIdFilter;
@@ -336,15 +351,76 @@ const TicketsPage = () => {
       if (endDateFilter) params.end_date = toUtcDayBoundIso(endDateFilter, true);
 
       const data = await ticketService.getTicketsPaginated(params);
-      setTickets(data.tickets || []);
-      setTotalTickets(data.total || 0);
-      setTotalPages(data.total_pages || 1);
+      const incoming = data.tickets || [];
+      const incomingTotal = data.total || 0;
+      const incomingTotalPages = data.total_pages || 1;
+
+      if (silent && currentPage > 1) {
+        if (lastKnownTotalRef.current !== null && incomingTotal > lastKnownTotalRef.current) {
+          setPendingNewCount((prev) => prev + (incomingTotal - lastKnownTotalRef.current));
+        }
+        lastKnownTotalRef.current = incomingTotal;
+        setTotalTickets((prev) => (prev === incomingTotal ? prev : incomingTotal));
+        setTotalPages((prev) => (prev === incomingTotalPages ? prev : incomingTotalPages));
+        return;
+      }
+
+      lastKnownTotalRef.current = incomingTotal;
+      if (currentPage === 1) setPendingNewCount(0);
+
+      setTickets((prev) => (silent ? mergeTicketsSilently(prev, incoming) : sortTicketsNewestFirst(incoming)));
+      setTotalTickets((prev) => (prev === incomingTotal ? prev : incomingTotal));
+      setTotalPages((prev) => (prev === incomingTotalPages ? prev : incomingTotalPages));
     } catch (error) {
-      console.error('Error fetching tickets:', error);
+      if (!silent) console.error('Error fetching tickets:', error);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, [
+    currentPage,
+    pageSize,
+    ticketScope,
+    agentIdFilter,
+    priorityFilter,
+    delayedFilter,
+    frtBucketFilter,
+    closureSlaFilter,
+    statusFilter,
+    resolutionTimeFilter,
+    selectedTab,
+    filters,
+    dateRange,
+    searchQuery,
+    departmentFilter,
+    categoryFilter,
+    batchFilter,
+    programFilter,
+    universityFilter,
+    startDateFilter,
+    endDateFilter,
+  ]);
+
+  useEffect(() => {
+    if (!isInitialized) return undefined;
+    fetchTickets({ silent: false });
+
+    const runSilentSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchTickets({ silent: true });
+      fetchOpenTicketAgents();
+    };
+
+    const intervalId = setInterval(runSilentSync, 30000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) runSilentSync();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isInitialized, fetchTickets, fetchOpenTicketAgents]);
 
   const handleNewTicket = async (ticketData) => {
     const response = await ticketService.createTicket(ticketData);
@@ -393,11 +469,11 @@ const TicketsPage = () => {
     window.history.replaceState({}, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
   };
 
-  const handlePriorityUpdated = (ticketId, nextPriority) => {
+  const handlePriorityUpdated = useCallback((ticketId, nextPriority) => {
     setTickets((prev) =>
       prev.map((t) => (t.id === ticketId ? { ...t, priority: nextPriority } : t))
     );
-  };
+  }, []);
 
   // Fallback to people derived from loaded open tickets if dashboard list is empty
   const openPeopleForStack = useMemo(() => {
@@ -585,6 +661,24 @@ const TicketsPage = () => {
               {isGlobal
                 ? 'Showing archived tickets across all departments. Records are preserved and can still be reopened.'
                 : 'Showing archived tickets for your department only.'}
+            </div>
+          )}
+
+          {pendingNewCount > 0 && currentPage > 1 && (
+            <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/80 dark:bg-sky-950/40 px-3.5 py-2 text-xs text-sky-800 dark:text-sky-200">
+              <span>
+                {pendingNewCount} new {pendingNewCount === 1 ? 'ticket' : 'tickets'} arrived.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingNewCount(0);
+                  setCurrentPage(1);
+                }}
+                className="font-semibold underline hover:no-underline"
+              >
+                View newest at top
+              </button>
             </div>
           )}
 

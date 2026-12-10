@@ -152,7 +152,7 @@ const PriorityCell = ({ ticket, canEdit, onPriorityUpdated }) => {
   );
 };
 
-const TicketRow = React.memo(({ ticket, index = 0, canEditPriority, onClick, onPriorityUpdated }) => {
+const TicketRow = React.memo(({ ticket, index = 0, canEditPriority, onSelectTicket, onPriorityUpdated }) => {
   const statusKey = (ticket.status?.name || 'open').toLowerCase();
   const statusMeta = STATUS_DOT[statusKey] || STATUS_DOT.open;
   const senderDisplay = ticket.created_by?.name || ticket.sender_name || ticket.sender_email || 'External Sender';
@@ -165,10 +165,10 @@ const TicketRow = React.memo(({ ticket, index = 0, canEditPriority, onClick, onP
       animate={{ opacity: 1, y: 0 }}
       transition={{
         duration: 0.16,
-        delay: Math.min(index * 0.015, 0.18),
+        delay: Math.min(index * 0.012, 0.14),
         ease: [0.16, 1, 0.3, 1],
       }}
-      onClick={onClick}
+      onClick={() => onSelectTicket(ticket.id)}
       className="dialer-row group/row cursor-pointer border-b border-slate-100 dark:border-zinc-800/80 hover:bg-slate-50/90 dark:hover:bg-zinc-800/40"
     >
       {/* Customer / Requester (matches ticket-ui.jpg) */}
@@ -289,6 +289,10 @@ const TicketList = ({
   const navigate = useNavigate();
   const { user } = useAuth();
   const canEditPriority = !isWatcher(user);
+  const handleSelectTicket = useCallback(
+    (ticketId) => navigate(`/tickets/${ticketId}${window.location.search}`),
+    [navigate]
+  );
 
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [filters, setFilters] = useState({
@@ -847,7 +851,7 @@ const TicketList = ({
                   ticket={ticket}
                   canEditPriority={canEditPriority}
                   onPriorityUpdated={onPriorityUpdated}
-                  onClick={() => navigate(`/tickets/${ticket.id}${window.location.search}`)}
+                  onSelectTicket={handleSelectTicket}
                 />
               ))}
             </tbody>

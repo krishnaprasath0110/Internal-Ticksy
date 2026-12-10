@@ -33,18 +33,34 @@ const Navbar = ({ ticketCounts = {}, onOpenCommandPalette, onOpenMobileMenu }) =
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const data = await notificationService.getNotifications(false, 12);
-        if (!cancelled && Array.isArray(data)) setNotifications(data);
+        if (!cancelled && Array.isArray(data)) {
+          setNotifications((prev) => {
+            if (
+              prev.length === data.length &&
+              prev.every((n, idx) => n.id === data[idx]?.id && n.is_read === data[idx]?.is_read)
+            ) {
+              return prev;
+            }
+            return data;
+          });
+        }
       } catch {
         // Silent fail for non-critical header widget
       }
     };
     load();
     const timer = setInterval(load, 45000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
