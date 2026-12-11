@@ -21,6 +21,7 @@ from app.db.session import SessionLocal
 from app.db.models.ticket import Ticket
 from app.db.models.thread import Thread
 from app.db.models.user import User
+from app.db.models.role import Role
 from app.db.models.department import Department
 from app.db.models.status import Status
 from app.db.models.ticket_activity import TicketActivity
@@ -32,6 +33,24 @@ from . import email_templates
 import hashlib
 
 logger = logging.getLogger(__name__)
+
+
+def _notify_active_admins(db, ticket_id: int, title: str, message: str, exclude_user_ids: Optional[set] = None) -> None:
+    excluded = {uid for uid in (exclude_user_ids or set()) if uid is not None}
+    admin_users = (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(User.is_active == True, func.lower(Role.name) == "admin")
+        .all()
+    )
+    for adm in admin_users:
+        if adm.id not in excluded:
+            db.add(Notification(
+                user_id=adm.id,
+                ticket_id=ticket_id,
+                title=title,
+                message=message,
+            ))
 
 class EmailService:
     def __init__(self):
@@ -846,6 +865,7 @@ class EmailService:
                 old_value=reply_ticket.routing_stage,
                 new_value=norm_sender,
             ))
+            notified_ids = set()
             if reply_ticket.assigned_to:
                 db.add(Notification(
                     user_id=reply_ticket.assigned_to,
@@ -853,6 +873,7 @@ class EmailService:
                     title=f"New reply on Ticket #{reply_ticket.id}",
                     message=f"Email reply received from {sender_label or norm_sender}",
                 ))
+                notified_ids.add(reply_ticket.assigned_to)
             elif reply_ticket.routing_stage == "initial_triage":
                 init_agents = db.query(User).filter(User.is_active == True, User.is_initial_agent == True).all()
                 for ag in init_agents:
@@ -862,6 +883,7 @@ class EmailService:
                         title=f"New reply on Ticket #{reply_ticket.id}",
                         message=f"Email reply received from {sender_label or norm_sender}",
                     ))
+                    notified_ids.add(ag.id)
             elif reply_ticket.department_id:
                 dept_users = db.query(User).filter(
                     User.is_active == True,
@@ -874,6 +896,14 @@ class EmailService:
                         title=f"New reply on Ticket #{reply_ticket.id}",
                         message=f"Email reply received from {sender_label or norm_sender}",
                     ))
+                    notified_ids.add(ag.id)
+            _notify_active_admins(
+                db,
+                reply_ticket.id,
+                f"New reply on Ticket #{reply_ticket.id}",
+                f"Email reply received from {sender_label or norm_sender}",
+                exclude_user_ids=notified_ids,
+            )
             db.commit()
             return {"action": "reply_added", "ticket_id": reply_ticket.id}
 
@@ -927,6 +957,7 @@ class EmailService:
             .filter(User.is_active == True, User.is_initial_agent == True)
             .all()
         )
+        notified_ids = set()
         for agent in initial_agents:
             db.add(Notification(
                 user_id=agent.id,
@@ -934,6 +965,15 @@ class EmailService:
                 title=f"New Initial Triage Ticket #{new_ticket.id}",
                 message=f"Email from {sender_name or norm_sender}: {clean_subject[:120]}",
             ))
+            notified_ids.add(agent.id)
+
+        _notify_active_admins(
+            db,
+            new_ticket.id,
+            f"New Initial Triage Ticket #{new_ticket.id}",
+            f"Email from {sender_name or norm_sender}: {clean_subject[:120]}",
+            exclude_user_ids=notified_ids,
+        )
 
         try:
             db.commit()

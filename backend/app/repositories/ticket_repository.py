@@ -220,6 +220,37 @@ def _create_notification(db: Session, user_id: int, ticket_id: int, title: str, 
     ))
 
 
+def get_active_admins(db: Session) -> List[User]:
+    return (
+        db.query(User)
+        .join(Role, User.role_id == Role.id)
+        .filter(User.is_active == True, func.lower(Role.name) == "admin")
+        .all()
+    )
+
+
+def _notify_admins(
+    db: Session,
+    ticket_id: int,
+    title: str,
+    message: str,
+    exclude_user_ids: Optional[set] = None,
+) -> None:
+    excluded = {uid for uid in (exclude_user_ids or set()) if uid is not None}
+    for admin in get_active_admins(db):
+        if admin.id not in excluded:
+            _create_notification(db, admin.id, ticket_id, title, message)
+
+
+def _actor_label(db: Session, actor_user_id: Optional[int]) -> Optional[str]:
+    if not actor_user_id:
+        return None
+    actor = db.query(User).filter(User.id == actor_user_id).first()
+    if not actor:
+        return None
+    return actor.name or actor.email
+
+
 def create_ticket(ticket: TicketCreate, current_user_id: Optional[int], db: Session) -> Dict:
     category = None
     if ticket.category_id is not None:
@@ -261,6 +292,7 @@ def create_ticket(ticket: TicketCreate, current_user_id: Optional[int], db: Sess
         db.flush()
         _log_activity(db, db_ticket.id, current_user_id, "TICKET_CREATED", None, f"stage={routing_stage},dept={target_dept_id}")
         if routing_stage == "initial_triage":
+            notified_ids = {current_user_id}
             for init_agent in get_initial_group_agents(db):
                 _create_notification(
                     db,
@@ -269,6 +301,24 @@ def create_ticket(ticket: TicketCreate, current_user_id: Optional[int], db: Sess
                     f"New Initial Triage Ticket #{db_ticket.id}",
                     f"Created in Initial Support Group queue: {db_ticket.title}",
                 )
+                notified_ids.add(init_agent.id)
+            _notify_admins(
+                db,
+                db_ticket.id,
+                f"New Initial Triage Ticket #{db_ticket.id}",
+                f"Created in Initial Support Group queue: {db_ticket.title}",
+                exclude_user_ids=notified_ids,
+            )
+        else:
+            dept_obj = db.query(Department).filter(Department.id == target_dept_id).first() if target_dept_id else None
+            dept_label = dept_obj.name if dept_obj else "Department"
+            _notify_admins(
+                db,
+                db_ticket.id,
+                f"New ticket #{db_ticket.id} in {dept_label}",
+                f"Created: {db_ticket.title}",
+                exclude_user_ids={current_user_id},
+            )
 
     return get_ticket_by_id(db_ticket.id, db)
 
@@ -368,7 +418,8 @@ def update_ticket_status_by_id(
         db.add(Thread(ticket_id=ticket.id, user_id=closed_by_user_id, message=msg, is_system=True))
         _log_activity(db, ticket.id, closed_by_user_id, "STATUS_CHANGED", old_status_name, new_status.name)
 
-        if ticket.created_by != closed_by_user_id:
+        notified_ids = {closed_by_user_id}
+        if ticket.created_by and ticket.created_by != closed_by_user_id:
             _create_notification(
                 db,
                 ticket.created_by,
@@ -376,6 +427,14 @@ def update_ticket_status_by_id(
                 f"Ticket #{ticket.id} status updated",
                 msg,
             )
+            notified_ids.add(ticket.created_by)
+        _notify_admins(
+            db,
+            ticket.id,
+            f"Ticket #{ticket.id} status updated",
+            msg,
+            exclude_user_ids=notified_ids,
+        )
 
     return get_ticket_by_id(ticket_id, db)
 
@@ -488,11 +547,13 @@ def route_ticket(
         action_name = "ROUTED_TO_AGENT" if agent else "ROUTED_TO_DEPARTMENT"
         _log_activity(db, ticket.id, actor_user_id, action_name, old_snapshot, new_snapshot)
 
+        actor_name = _actor_label(db, actor_user_id)
+        by_suffix = f" by {actor_name}" if actor_name else ""
         cat_suffix = f" ({cat_obj.name})" if cat_obj else ""
         if agent:
-            summary = f"Ticket routed to {dept.name}{cat_suffix} and assigned to {agent.name}"
+            summary = f"Ticket routed to {dept.name}{cat_suffix} and assigned to {agent.name}{by_suffix}"
         else:
-            summary = f"Ticket routed to {dept.name}{cat_suffix} Department Queue (unassigned)"
+            summary = f"Ticket routed to {dept.name}{cat_suffix} Department Queue (unassigned){by_suffix}"
         if reason and reason.strip():
             summary += f". Note: {reason.strip()}"
         db.add(Thread(
@@ -502,6 +563,7 @@ def route_ticket(
             is_system=True,
         ))
 
+        notified_ids = {actor_user_id}
         if agent:
             _create_notification(
                 db,
@@ -509,6 +571,14 @@ def route_ticket(
                 ticket.id,
                 f"Ticket #{ticket.id} assigned to you",
                 summary,
+            )
+            notified_ids.add(agent.id)
+            _notify_admins(
+                db,
+                ticket.id,
+                f"Ticket #{ticket.id} assigned to {agent.name}{by_suffix}",
+                summary,
+                exclude_user_ids=notified_ids,
             )
         else:
             resolvers = get_department_resolvers(db, department_id, team_id=resolved_team_id)
@@ -520,6 +590,14 @@ def route_ticket(
                     f"New ticket #{ticket.id} in {dept.name} Queue",
                     summary,
                 )
+                notified_ids.add(resolver.id)
+            _notify_admins(
+                db,
+                ticket.id,
+                f"New ticket #{ticket.id} in {dept.name} Queue",
+                summary,
+                exclude_user_ids=notified_ids,
+            )
 
     return get_ticket_by_id(ticket_id, db)
 
@@ -558,8 +636,17 @@ def resolve_ticket_directly(
         db.add(Thread(ticket_id=ticket.id, user_id=actor_user_id, message=msg, is_system=True))
         _log_activity(db, ticket.id, actor_user_id, "TICKET_RESOLVED", old_status_name, resolved_status.name)
 
+        notified_ids = {actor_user_id}
         if ticket.created_by and ticket.created_by != actor_user_id:
             _create_notification(db, ticket.created_by, ticket.id, f"Ticket #{ticket.id} resolved", msg)
+            notified_ids.add(ticket.created_by)
+        _notify_admins(
+            db,
+            ticket.id,
+            f"Ticket #{ticket.id} resolved",
+            msg,
+            exclude_user_ids=notified_ids,
+        )
 
     return get_ticket_by_id(ticket_id, db)
 
@@ -612,6 +699,8 @@ def assign_ticket_to_agent(
             ticket.is_archived = False
             ticket.archived_at = None
             _log_activity(db, ticket.id, actor_user_id, "UNARCHIVED", "true", "false")
+        actor_name = _actor_label(db, actor_user_id)
+        by_suffix = f" by {actor_name}" if actor_name else ""
         if reopen_if_closed and ticket.status and ticket.status.name.lower() in ("closed", "resolved"):
             in_prog = db.query(Status).filter(func.lower(Status.name) == "in-progress").first()
             open_st = db.query(Status).filter(func.lower(Status.name) == "open").first()
@@ -625,7 +714,7 @@ def assign_ticket_to_agent(
                 db.add(Thread(
                     ticket_id=ticket.id,
                     user_id=actor_user_id or agent_id,
-                    message=f"Ticket reopened and reassigned to {agent.name}",
+                    message=f"Ticket reopened and reassigned to {agent.name}{by_suffix}",
                     is_system=True,
                 ))
         _log_activity(db, ticket.id, actor_user_id, "ASSIGNED", old_assignee, str(agent_id))
@@ -634,7 +723,14 @@ def assign_ticket_to_agent(
             agent_id,
             ticket.id,
             f"Ticket #{ticket.id} assigned to you",
-            f"You were assigned to: {ticket.title}",
+            f"You were assigned to: {ticket.title}" + (f" (by {actor_name})" if actor_name else ""),
+        )
+        _notify_admins(
+            db,
+            ticket.id,
+            f"Ticket #{ticket.id} assigned to {agent.name}{by_suffix}",
+            f"Assigned to {agent.name}{by_suffix}: {ticket.title}",
+            exclude_user_ids={agent_id, actor_user_id},
         )
 
     return get_ticket_by_id(ticket_id, db)
@@ -695,6 +791,13 @@ def claim_ticket_for_agent(
                 message=f"Ticket claimed and self-assigned by {actor.name}",
                 is_system=True,
             )
+        )
+        _notify_admins(
+            db,
+            ticket.id,
+            f"Ticket #{ticket.id} claimed by {actor.name}",
+            f"Claimed and self-assigned by {actor.name}: {ticket.title}",
+            exclude_user_ids={actor.id},
         )
 
     return get_ticket_by_id(ticket_id, db)
@@ -1514,6 +1617,7 @@ async def _notify_sla_breach_managers(
     if sent:
         ticket.sla_breach_notified_at = now
         _log_activity(db, ticket.id, None, "SLA_BREACH_ESCALATED", "unnotified", ", ".join(seen_emails))
+        notified_ids = set()
         for m in managers:
             _create_notification(
                 db,
@@ -1522,6 +1626,14 @@ async def _notify_sla_breach_managers(
                 f"SLA Breach: Ticket #{ticket.id} escalated to High",
                 f"{ticket.title} ({dept_name}) exceeded {overdue_limit:g}h SLA.",
             )
+            notified_ids.add(m.id)
+        _notify_admins(
+            db,
+            ticket.id,
+            f"SLA Breach: Ticket #{ticket.id} escalated to High",
+            f"{ticket.title} ({dept_name}) exceeded {overdue_limit:g}h SLA.",
+            exclude_user_ids=notified_ids,
+        )
         return True
     return False
 
