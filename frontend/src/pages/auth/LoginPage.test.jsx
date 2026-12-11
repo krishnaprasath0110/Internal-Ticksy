@@ -9,6 +9,10 @@ jest.mock('../../context/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
+jest.mock('../../context/ThemeContext', () => ({
+  useTheme: () => ({ isDark: false }),
+}));
+
 jest.mock('../../services/auth', () => ({
   login: jest.fn(),
 }));
