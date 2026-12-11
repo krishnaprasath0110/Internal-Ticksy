@@ -12,6 +12,7 @@ import {
   Clock,
   GitBranch,
   AlertCircle,
+  Mail,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { ticketService } from '../../services/ticket';
@@ -599,16 +600,24 @@ const TicketView = () => {
                   )}
                 </div>
               </div>
-              <span className="text-[11px] text-gray-400 tabular-nums shrink-0">
-                {ticket?.created_at &&
-                  new Date(ticket.created_at).toLocaleString('en-IN', {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    hour12: true,
-                  })}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {(ticket?.sender_email || ticket?.email_message_id) && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-200/80 dark:border-sky-800/70 bg-sky-50/90 dark:bg-sky-950/50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                    <Mail className="h-2.5 w-2.5" />
+                    Raised via Email
+                  </span>
+                )}
+                <span className="text-[11px] text-gray-400 tabular-nums">
+                  {ticket?.created_at &&
+                    new Date(ticket.created_at).toLocaleString('en-IN', {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: true,
+                    })}
+                </span>
+              </div>
             </div>
             <p className="text-[13px] leading-relaxed text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
               {ticket?.description}

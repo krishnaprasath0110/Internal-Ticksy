@@ -57,11 +57,13 @@ const PriorityMetrics = ({ startDate, endDate, programId = '', batchId = '' }) =
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2 }}
-      className="surface-card flex flex-col h-full xl:max-h-[520px] p-5 sm:p-6"
+      className="surface-card-3d flex flex-col h-full xl:max-h-[520px] p-5 sm:p-6"
     >
       <div className="mb-4">
         <div className="flex items-center gap-2">
-          <Flag className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+          <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 shadow-subtle">
+            <Flag className="h-3.5 w-3.5" strokeWidth={2} />
+          </span>
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
             Priority Distribution by Agent
           </h2>
@@ -91,7 +93,16 @@ const PriorityMetrics = ({ startDate, endDate, programId = '', batchId = '' }) =
               </tr>
             ) : (
               agentMetrics.map((agent) => (
-                <tr key={agent.agent_id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                <tr
+                  key={agent.agent_id}
+                  onClick={() =>
+                    agent.total > 0 &&
+                    navigate(`/tickets?agent_id=${agent.agent_id}&status=open,in-progress`)
+                  }
+                  className={`dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40 ${
+                    agent.total > 0 ? 'cursor-pointer' : 'cursor-default'
+                  }`}
+                >
                   <td className="py-2.5 pr-3">
                     <div className="flex items-center gap-2.5">
                       <Avatar name={agent.agent_name} size="sm" />
@@ -111,7 +122,10 @@ const PriorityMetrics = ({ startDate, endDate, programId = '', batchId = '' }) =
                     <button
                       type="button"
                       disabled={agent.high <= 0}
-                      onClick={() => agent.high > 0 && handleAgentPriorityClick(agent.agent_id, 'high')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (agent.high > 0) handleAgentPriorityClick(agent.agent_id, 'high');
+                      }}
                       className={`text-xs font-semibold tabular-nums ${
                         agent.high > 0
                           ? 'text-rose-600 dark:text-rose-400 hover:underline cursor-pointer'
@@ -125,7 +139,10 @@ const PriorityMetrics = ({ startDate, endDate, programId = '', batchId = '' }) =
                     <button
                       type="button"
                       disabled={agent.medium <= 0}
-                      onClick={() => agent.medium > 0 && handleAgentPriorityClick(agent.agent_id, 'medium')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (agent.medium > 0) handleAgentPriorityClick(agent.agent_id, 'medium');
+                      }}
                       className={`text-xs font-semibold tabular-nums ${
                         agent.medium > 0
                           ? 'text-amber-600 dark:text-amber-400 hover:underline cursor-pointer'
@@ -139,7 +156,10 @@ const PriorityMetrics = ({ startDate, endDate, programId = '', batchId = '' }) =
                     <button
                       type="button"
                       disabled={agent.low <= 0}
-                      onClick={() => agent.low > 0 && handleAgentPriorityClick(agent.agent_id, 'low')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (agent.low > 0) handleAgentPriorityClick(agent.agent_id, 'low');
+                      }}
                       className={`text-xs font-semibold tabular-nums ${
                         agent.low > 0
                           ? 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'

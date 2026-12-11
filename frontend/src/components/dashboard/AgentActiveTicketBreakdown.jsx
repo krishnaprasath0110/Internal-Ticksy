@@ -49,11 +49,13 @@ const AgentActiveTicketBreakdown = ({ programId = '', batchId = '' }) => {
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2 }}
-      className="surface-card flex flex-col h-full xl:max-h-[520px] p-5 sm:p-6"
+      className="surface-card-3d flex flex-col h-full xl:max-h-[520px] p-5 sm:p-6"
     >
       <div className="mb-4">
         <div className="flex items-center gap-2">
-          <Users className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+          <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 shadow-subtle">
+            <Users className="h-3.5 w-3.5" strokeWidth={2} />
+          </span>
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
             Agent-wise Active Breakdown
           </h2>
@@ -98,7 +100,13 @@ const AgentActiveTicketBreakdown = ({ programId = '', batchId = '' }) => {
               </tr>
             ) : (
               agentMetrics.map((agent) => (
-                <tr key={agent.agent_id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                <tr
+                  key={agent.agent_id}
+                  onClick={() => agent.total_active > 0 && handleAgentStatusClick(agent.agent_id, 'active')}
+                  className={`dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40 ${
+                    agent.total_active > 0 ? 'cursor-pointer' : 'cursor-default'
+                  }`}
+                >
                   <td className="py-2.5 pr-3">
                     <div className="flex items-center gap-2.5">
                       <Avatar name={agent.agent_name} size="sm" />
@@ -118,7 +126,10 @@ const AgentActiveTicketBreakdown = ({ programId = '', batchId = '' }) => {
                     <button
                       type="button"
                       disabled={agent.open <= 0}
-                      onClick={() => agent.open > 0 && handleAgentStatusClick(agent.agent_id, 'open')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (agent.open > 0) handleAgentStatusClick(agent.agent_id, 'open');
+                      }}
                       className={`text-xs font-semibold tabular-nums ${
                         agent.open > 0
                           ? 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
@@ -132,7 +143,10 @@ const AgentActiveTicketBreakdown = ({ programId = '', batchId = '' }) => {
                     <button
                       type="button"
                       disabled={agent.in_progress <= 0}
-                      onClick={() => agent.in_progress > 0 && handleAgentStatusClick(agent.agent_id, 'in-progress')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (agent.in_progress > 0) handleAgentStatusClick(agent.agent_id, 'in-progress');
+                      }}
                       className={`text-xs font-semibold tabular-nums ${
                         agent.in_progress > 0
                           ? 'text-amber-600 dark:text-amber-400 hover:underline cursor-pointer'
@@ -146,7 +160,10 @@ const AgentActiveTicketBreakdown = ({ programId = '', batchId = '' }) => {
                     <button
                       type="button"
                       disabled={agent.total_active <= 0}
-                      onClick={() => agent.total_active > 0 && handleAgentStatusClick(agent.agent_id, 'active')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (agent.total_active > 0) handleAgentStatusClick(agent.agent_id, 'active');
+                      }}
                       className={`rounded-full bg-gray-100 dark:bg-gray-800 px-2 py-0.5 text-xs font-semibold tabular-nums ${
                         agent.total_active > 0
                           ? 'text-gray-900 dark:text-white hover:bg-gray-200 dark:hover:bg-gray-700 cursor-pointer'

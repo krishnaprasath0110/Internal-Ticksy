@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { m } from 'framer-motion';
 import { Timer, CheckCircle2, Clock } from 'lucide-react';
 import { ticketService } from '../../services/ticket';
 import Avatar from '../common/Avatar';
 
 const FRTMetrics = ({ programId = '', batchId = '' }) => {
+  const navigate = useNavigate();
   const [overallFRT, setOverallFRT] = useState(null);
   const [agentFRT, setAgentFRT] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -67,11 +69,13 @@ const FRTMetrics = ({ programId = '', batchId = '' }) => {
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.2 }}
-      className="surface-card overflow-hidden"
+      className="surface-card-3d overflow-hidden"
     >
       <div className="border-b border-gray-100 dark:border-gray-800 px-5 py-4 sm:px-6">
         <div className="flex items-center gap-2">
-          <Timer className="h-4 w-4 text-gray-400" strokeWidth={1.75} />
+          <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 shadow-subtle">
+            <Timer className="h-3.5 w-3.5" strokeWidth={2} />
+          </span>
           <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
             First Response Time (FRT) Analysis
           </h2>
@@ -153,7 +157,11 @@ const FRTMetrics = ({ programId = '', batchId = '' }) => {
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                   {agentFRT.map((agent) => (
-                    <tr key={agent.agent_id} className="dialer-row hover:bg-slate-50/80 dark:hover:bg-zinc-800/40">
+                    <tr
+                      key={agent.agent_id}
+                      onClick={() => navigate(`/tickets?agent_id=${agent.agent_id}`)}
+                      className="dialer-row cursor-pointer hover:bg-slate-50/80 dark:hover:bg-zinc-800/40"
+                    >
                       <td className="py-2.5 pr-3">
                         <div className="flex items-center gap-2.5">
                           <Avatar name={agent.agent_name} email={agent.agent_email || ''} size="sm" />

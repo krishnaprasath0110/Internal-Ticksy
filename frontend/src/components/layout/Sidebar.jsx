@@ -13,7 +13,6 @@ import {
   CheckCircle2,
   Archive,
   AlertOctagon,
-  Ban,
   Users,
   Building2,
   Layers,
@@ -171,14 +170,6 @@ const Sidebar = ({ ticketCounts = {}, onNavigateMobile }) => {
       count: ticketCounts?.delayed,
       active: isTicketsRoute && currentDelayed === 'true',
       onClick: () => navigateTickets({ delayed: 'true' }),
-    },
-    {
-      key: 'not-applicable',
-      label: 'Not Applicable',
-      icon: Ban,
-      count: ticketCounts?.not_applicable,
-      active: isTicketsRoute && currentStatus === 'not-applicable',
-      onClick: () => navigateTickets({ status: 'not-applicable' }),
     },
   ];
 

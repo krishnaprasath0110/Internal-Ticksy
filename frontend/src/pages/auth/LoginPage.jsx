@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { m } from 'framer-motion';
 import { AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { login as authLogin } from '../../services/auth';
 import jwtDecode from 'jwt-decode';
 
@@ -40,6 +41,7 @@ const FuturenseLogoMark = () => (
 const LoginPage = () => {
   const navigate = useNavigate();
   const { login: contextLogin, isAuthenticated } = useAuth();
+  const { isDark } = useTheme();
   const [formData, setFormData] = useState({ email: '', password: '' });
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -133,8 +135,9 @@ const LoginPage = () => {
       <div
         className="relative flex flex-col justify-between overflow-hidden px-7 py-6 sm:px-9 sm:py-8 text-white bg-[#120624]"
         style={{
-          backgroundImage:
-            'radial-gradient(circle at 28% 44%, rgba(91, 33, 182, 0.34) 0%, transparent 56%), radial-gradient(circle at 86% 88%, rgba(131, 24, 67, 0.36) 0%, transparent 52%), linear-gradient(145deg, #0D041B 0%, #1B0933 52%, #130624 100%)',
+          backgroundImage: isDark
+            ? 'linear-gradient(135deg, #2E1065 0%, #17082E 48%, #09090B 100%)'
+            : 'radial-gradient(circle at 28% 44%, rgba(91, 33, 182, 0.34) 0%, transparent 56%), radial-gradient(circle at 86% 88%, rgba(131, 24, 67, 0.36) 0%, transparent 52%), linear-gradient(145deg, #0D041B 0%, #1B0933 52%, #130624 100%)',
         }}
       >
         <div className="text-sm font-normal tracking-normal text-white/95">
@@ -158,23 +161,23 @@ const LoginPage = () => {
 
       {/* Right Sign-in Panel */}
       <div
-        className="flex items-center justify-center px-4 py-12 sm:px-8"
+        className="flex items-center justify-center px-4 py-12 sm:px-8 bg-white dark:bg-zinc-950"
         style={{
           backgroundImage:
-            'radial-gradient(circle at 88% 72%, #CBE9FA 0%, #E7F5FE 46%, #FFFFFF 88%)',
+            'radial-gradient(circle at 88% 72%, rgba(203, 233, 250, 0.75) 0%, rgba(231, 245, 254, 0.35) 46%, transparent 88%)',
         }}
       >
         <m.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-[408px] rounded-2xl bg-white p-8 sm:p-9 shadow-[0_14px_45px_-12px_rgba(15,23,42,0.08)] border border-slate-100/90"
+          className="w-full max-w-[408px] rounded-2xl bg-white dark:bg-zinc-900 p-8 sm:p-9 shadow-[0_14px_45px_-12px_rgba(15,23,42,0.08)] border border-slate-100/90 dark:border-zinc-800"
         >
           <div className="mb-6">
-            <h1 className="text-[22px] font-semibold tracking-tight text-slate-900">
+            <h1 className="text-[22px] font-semibold tracking-tight text-slate-900 dark:text-white">
               Sign in
             </h1>
-            <p className="mt-1.5 text-[13px] text-slate-500">
+            <p className="mt-1.5 text-[13px] text-slate-500 dark:text-zinc-400">
               Enter your email and password to access your workspace.
             </p>
           </div>
@@ -195,7 +198,7 @@ const LoginPage = () => {
             <div>
               <label
                 htmlFor="email"
-                className="block text-[13px] font-medium text-slate-800 mb-1.5"
+                className="block text-[13px] font-medium text-slate-800 dark:text-zinc-200 mb-1.5"
               >
                 Email
               </label>
@@ -208,7 +211,7 @@ const LoginPage = () => {
                 value={formData.email}
                 onChange={handleChange}
                 placeholder="name@futurense.com"
-                className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F2544] focus:outline-none focus:ring-2 focus:ring-[#0F2544]/10"
+                className="w-full rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 transition-colors focus:border-[#0F2544] dark:focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-[#0F2544]/10 dark:focus:ring-sky-400/20"
               />
             </div>
 
@@ -216,13 +219,13 @@ const LoginPage = () => {
               <div className="flex items-center justify-between mb-1.5">
                 <label
                   htmlFor="password"
-                  className="block text-[13px] font-medium text-slate-800"
+                  className="block text-[13px] font-medium text-slate-800 dark:text-zinc-200"
                 >
                   Password
                 </label>
                 <Link
                   to="/forgot-password"
-                  className="text-xs font-medium text-[#0F2544] hover:underline transition-colors"
+                  className="text-xs font-medium text-[#0F2544] dark:text-sky-400 hover:underline transition-colors"
                 >
                   Forgot password
                 </Link>
@@ -237,7 +240,7 @@ const LoginPage = () => {
                   value={formData.password}
                   onChange={handleChange}
                   placeholder="Enter your password"
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F2544] focus:outline-none focus:ring-2 focus:ring-[#0F2544]/10"
+                  className="w-full rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3.5 py-2.5 pr-10 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 transition-colors focus:border-[#0F2544] dark:focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-[#0F2544]/10 dark:focus:ring-sky-400/20"
                 />
                 <button
                   type="button"
