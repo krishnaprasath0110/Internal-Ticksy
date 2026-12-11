@@ -36,8 +36,8 @@ describe('LoginPage', () => {
 
     expect(screen.getByText('Internal Ticksy')).toBeInTheDocument();
     expect(screen.getByText('Futurense')).toBeInTheDocument();
-    expect(screen.getByText(/We Build Talent/i)).toBeInTheDocument();
-    expect(screen.getByText(/That Builds AI/i)).toBeInTheDocument();
+    expect(screen.getByText(/Every Ticket Tracked\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Every Issue Resolved\./i)).toBeInTheDocument();
 
     expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
     expect(

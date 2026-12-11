@@ -150,9 +150,9 @@ const LoginPage = () => {
             Futurense
           </div>
           <blockquote className="mt-5 text-[24px] sm:text-[44px] font-semibold italic leading-[1.22] tracking-tight text-white">
-            &ldquo;We Build Talent
+            &ldquo;Every Ticket Tracked.
             <br />
-            That Builds AI&rdquo;
+            Every Issue Resolved.&rdquo;
           </blockquote>
         </div>
 
