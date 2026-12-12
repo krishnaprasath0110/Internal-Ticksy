@@ -84,12 +84,10 @@ const AgentsPage = () => {
     document.addEventListener('mousedown', handleMouseDown);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', handleClose);
-    window.addEventListener('scroll', handleClose, true);
     return () => {
       document.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', handleClose);
-      window.removeEventListener('scroll', handleClose, true);
     };
   }, [openActionMenu]);
 
