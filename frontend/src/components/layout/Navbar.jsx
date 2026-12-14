@@ -187,7 +187,7 @@ const Navbar = ({ ticketCounts = {}, onOpenCommandPalette, onOpenMobileMenu }) =
                   <span className="text-xs font-semibold text-gray-900 dark:text-gray-100">
                     Notifications {unreadCount > 0 ? `(${unreadCount})` : ''}
                   </span>
-                  {unreadCount > 0 && (
+                  {unreadCount > 0 ? (
                     <button
                       type="button"
                       onClick={handleMarkAllRead}
@@ -196,6 +196,10 @@ const Navbar = ({ ticketCounts = {}, onOpenCommandPalette, onOpenMobileMenu }) =
                       <CheckCheck className="h-3.5 w-3.5" />
                       Mark all read
                     </button>
+                  ) : (
+                    <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      All read
+                    </span>
                   )}
                 </div>
 
@@ -211,7 +215,7 @@ const Navbar = ({ ticketCounts = {}, onOpenCommandPalette, onOpenMobileMenu }) =
                         type="button"
                         onClick={() => handleMarkRead(n)}
                         className={`flex w-full items-start gap-2.5 px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-gray-800/70 transition-colors ${
-                          !n.is_read ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
+                          !n.is_read ? 'bg-blue-50/40 dark:bg-blue-950/20' : 'opacity-70'
                         }`}
                       >
                         <span

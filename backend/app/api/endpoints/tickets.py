@@ -175,6 +175,7 @@ async def create_ticket(
     department_id: Optional[int] = Form(None),
     team_id: Optional[int] = Form(None),
     status_id: int = Form(1),
+    priority: str = Form("low"),
     attachments: List[UploadFile] = File(None),
     current_user: UserResponse = Depends(deny_watcher),
     db: Session = Depends(get_db)
@@ -185,6 +186,10 @@ async def create_ticket(
             detail="General Manager is for monitoring and ticket reassignment",
         )
 
+    norm_priority = (priority or "low").strip().lower()
+    if norm_priority not in {"low", "medium", "high"}:
+        norm_priority = "low"
+
     ticket = TicketCreate(
         title=title,
         description=description,
@@ -192,6 +197,7 @@ async def create_ticket(
         department_id=department_id,
         team_id=team_id,
         status_id=status_id,
+        priority=norm_priority,
     )
     validated_files = await s3_service.read_and_validate_files(attachments, 'new') if attachments else []
     db_ticket = await run_in_threadpool(ticket_repository.create_ticket, ticket, current_user.id, db)

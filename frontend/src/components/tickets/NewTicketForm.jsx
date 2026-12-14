@@ -9,6 +9,7 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
   const [formData, setFormData] = useState({
     title: '',
     description: '',
+    priority: 'low',
     department_id: '',
     team_id: '',
     category_id: '',
@@ -83,6 +84,7 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
       const payload = new FormData();
       payload.append('title', formData.title.trim());
       payload.append('description', formData.description.trim());
+      payload.append('priority', formData.priority || 'low');
       if (formData.department_id) payload.append('department_id', formData.department_id);
       if (formData.team_id) payload.append('team_id', formData.team_id);
       if (formData.category_id) payload.append('category_id', formData.category_id);
@@ -141,6 +143,23 @@ const NewTicketForm = ({ onSubmit, onCancel }) => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label htmlFor="priority" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
+              Priority
+            </label>
+            <select
+              name="priority"
+              id="priority"
+              value={formData.priority}
+              onChange={handleChange}
+              className="input-field !text-xs"
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+
           <div>
             <label htmlFor="department_id" className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1.5">
               Routing Target

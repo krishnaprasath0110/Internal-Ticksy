@@ -672,11 +672,11 @@ def hard_delete_user(db: Session, user_id: int, actor_id: int) -> Dict:
     if role_name == "admin":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Admin accounts cannot be permanently deleted")
 
-    assigned_count = db.query(Ticket).filter(Ticket.assigned_to == target.id).count()
-    if assigned_count > 0:
+    active_assigned_count = len(_get_active_assigned_tickets(db, target.id))
+    if active_assigned_count > 0:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Cannot permanently delete {target.name}: {assigned_count} ticket(s) assigned to this user. Use Safe Remove to reassign/deactivate instead.",
+            detail=f"Cannot permanently delete {target.name}: {active_assigned_count} active unresolved ticket(s) assigned to this user. Use Safe Remove to reassign/deactivate instead.",
         )
 
     if role_name == "department-manager" and target.department_id:
@@ -700,6 +700,7 @@ def hard_delete_user(db: Session, user_id: int, actor_id: int) -> Dict:
     deleted_id = target.id
     deleted_name = target.name
     with transactional(db):
+        db.query(Ticket).filter(Ticket.assigned_to == deleted_id).update({Ticket.assigned_to: None}, synchronize_session=False)
         db.query(Ticket).filter(Ticket.created_by == deleted_id).update({Ticket.created_by: None}, synchronize_session=False)
         db.query(Ticket).filter(Ticket.closed_by == deleted_id).update({Ticket.closed_by: None}, synchronize_session=False)
         db.query(Thread).filter(Thread.user_id == deleted_id).update({Thread.user_id: None}, synchronize_session=False)
