@@ -572,16 +572,15 @@ def _queue_assignment_emails(
 ) -> None:
     """
     Dispatch email notification(s) via BackgroundTasks whenever a ticket is assigned:
-    - Controlled by Admin setting `notify_initial_agents_email`.
-    - Direct assignment (`assigned_to` present): notify the assigned agent.
-    - Department queue routing (`assigned_to` None): notify all active resolvers in `category_agents`.
+    - Direct assignment (`assigned_to` present): always notify the assigned agent.
+    - Department queue broadcast (`assigned_to` None): controlled by `notify_initial_agents_email`.
     """
     if not ticket_dict:
         return
-    if db is not None and not bool(getattr(settings_repository.get_settings(db), "notify_initial_agents_email", False)):
-        return
     assigned_to = ticket_dict.get("assigned_to")
     is_queue_broadcast = assigned_to is None
+    if is_queue_broadcast and db is not None and not bool(getattr(settings_repository.get_settings(db), "notify_initial_agents_email", False)):
+        return
     recipients = [assigned_to] if assigned_to else (ticket_dict.get("category_agents") or [])
     if not recipients:
         return
